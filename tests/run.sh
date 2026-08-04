@@ -32,6 +32,6 @@ jq -n \
   jq -f scripts/select-affected.jq |
   jq -e 'length == 0' >/dev/null
 
-rg -q "inputs.test == false.*client_payload.test != true" .github/workflows/create-update-pr.yml
-rg -q "inputs.test == false.*client_payload.test != true" .github/workflows/create-issues.yml
+grep -Eq "inputs.test == false.*client_payload.test != true" .github/workflows/create-update-pr.yml
+grep -Eq "inputs.test == false.*client_payload.test != true" .github/workflows/create-issues.yml
 echo "Payload and audit fixture tests passed."
