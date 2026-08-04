@@ -11,7 +11,15 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: raven-actions/actionlint@01fce4f43a270a612932cb1c64d40505a029f821 # v2.0.1
+      - name: Run actionlint 1.7.12
+        run: |
+          archive=actionlint_1.7.12_linux_amd64.tar.gz
+          curl --fail --location --silent --show-error \
+            "https://github.com/rhysd/actionlint/releases/download/v1.7.12/$archive" \
+            --output "/tmp/$archive"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  /tmp/$archive" | sha256sum --check
+          tar -xzf "/tmp/$archive" -C /tmp actionlint
+          /tmp/actionlint -color
       - name: Validate shell syntax
         run: find scripts tests -type f -name '*.sh' -print0 | xargs -0 -n1 bash -n
       - name: Run ShellCheck
