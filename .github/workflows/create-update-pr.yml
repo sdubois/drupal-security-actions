@@ -1,0 +1,110 @@
+name: Create Drupal security update pull request
+
+on:
+  workflow_call:
+    inputs:
+      affected-advisories: {description: Compact JSON array from receiver.yml, required: true, type: string}
+      test: {description: Whether this is a synthetic test, required: true, type: boolean}
+      batch-key: {description: Dispatcher batch identifier, required: true, type: string}
+      base-branch: {description: Pull request base branch, required: false, type: string, default: ""}
+      draft: {description: Open the pull request as a draft, required: false, type: boolean, default: true}
+      php-version: {description: PHP version for Composer, required: false, type: string, default: "8.3"}
+      php-extensions: {description: Comma-separated PHP extensions, required: false, type: string, default: ""}
+      working-directory: {description: Composer project directory, required: false, type: string, default: "."}
+      upload-audit: {description: Upload the post-update audit, required: false, type: boolean, default: true}
+
+jobs:
+  create-update-pr:
+    if: inputs.test == false && github.event.client_payload.test != true && inputs.affected-advisories != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.base-branch || github.event.repository.default_branch }}
+
+      - name: Validate caller configuration
+        id: config
+        env:
+          BASE_BRANCH: ${{ inputs.base-branch || github.event.repository.default_branch }}
+          PHP_EXTENSIONS: ${{ inputs.php-extensions }}
+          PHP_VERSION: ${{ inputs.php-version }}
+          WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        run: |
+          set -euo pipefail
+          [[ "$WORKING_DIRECTORY" != /* && "$WORKING_DIRECTORY" != *$'\n'* ]] || exit 1
+          [[ "$PHP_VERSION" =~ ^[0-9]+\.[0-9]+$ ]] || exit 1
+          [[ "$PHP_EXTENSIONS" =~ ^[A-Za-z0-9_,-]*([[:space:]][A-Za-z0-9_,-]+)*$ ]] || exit 1
+          git check-ref-format --branch "$BASE_BRANCH" >/dev/null
+          git ls-remote --exit-code origin "refs/heads/$BASE_BRANCH" >/dev/null || { echo "::error::base-branch does not exist."; exit 1; }
+          candidate=$(realpath "$GITHUB_WORKSPACE/$WORKING_DIRECTORY")
+          [[ "$candidate/" == "$GITHUB_WORKSPACE/"* ]] || { echo "::error::working-directory escapes the repository."; exit 1; }
+          [[ -f "$candidate/composer.json" && -f "$candidate/composer.lock" ]] || { echo "::error::working-directory must contain Composer files."; exit 1; }
+          echo "directory=$candidate" >> "$GITHUB_OUTPUT"
+
+      - uses: shivammathur/setup-php@bf6b4fbd49ca58e4608c9c89fba0b8d90bd2a39f # v2.35.5
+        with:
+          php-version: ${{ inputs.php-version }}
+          extensions: ${{ inputs.php-extensions }}
+          tools: composer:v2
+
+      - name: Validate advisories and update affected packages
+        id: update
+        env:
+          AFFECTED_ADVISORIES: ${{ inputs.affected-advisories }}
+          BATCH_KEY: ${{ inputs.batch-key }}
+          PROJECT_DIRECTORY: ${{ steps.config.outputs.directory }}
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIRECTORY"
+          printf '%s' "$AFFECTED_ADVISORIES" > affected-advisories.json
+          jq -e 'type == "array" and length > 0 and all(.[];
+            (.advisory_id | type == "string") and
+            (.advisory_id | test("^SA-(CORE|CONTRIB)-[0-9]{4}-[0-9]{3}$")) and
+            (.title | type == "string") and
+            (.url == ("https://www.drupal.org/" + (.advisory_id | ascii_downcase))) and
+            (.composer_package | type == "string") and
+            (.composer_package | test("^drupal/[a-z0-9][a-z0-9_.-]*$")))' affected-advisories.json >/dev/null || {
+            echo "::error::Invalid affected advisory input."
+            exit 1
+          }
+          [[ "$BATCH_KEY" =~ ^(batch|test):[A-Za-z0-9._:/-]{1,180}$ ]] || { echo "::error::Invalid batch key."; exit 1; }
+          mapfile -t packages < <(jq -r '.[].composer_package' affected-advisories.json | sort -u)
+          if printf '%s\n' "${packages[@]}" | grep -qx drupal/core; then packages+=("drupal/core-*"); fi
+          composer update "${packages[@]}" --with-all-dependencies --no-interaction
+          suffix=$(printf '%s' "$BATCH_KEY" | sha256sum | cut -c1-16)
+          echo "branch=automation/drupal-security-$suffix" >> "$GITHUB_OUTPUT"
+          { printf 'Updates packages affected by this Drupal security dispatch:\n\n'; jq -r '.[] | "- **\(.advisory_id):** \(.title) — \(.url)"' affected-advisories.json; } > pull-request-body.md
+
+      - name: Audit updated locked dependencies
+        if: inputs.upload-audit
+        env:
+          PROJECT_DIRECTORY: ${{ steps.config.outputs.directory }}
+        run: |
+          cd "$PROJECT_DIRECTORY"
+          status=0
+          composer audit --locked --format=json > composer-audit-updated.json || status=$?
+          (( status <= 1 )) || exit "$status"
+
+      - name: Upload post-update audit
+        if: always() && inputs.upload-audit
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: composer-security-post-update-audit
+          path: |
+            ${{ steps.config.outputs.directory }}/composer-audit-updated.json
+            ${{ steps.config.outputs.directory }}/affected-advisories.json
+          if-no-files-found: ignore
+
+      - name: Open draft update pull request
+        if: success()
+        uses: peter-evans/create-pull-request@271a8d0340265f705b14b6d32b9829c1cb33d45e # v7.0.8
+        with:
+          branch: ${{ steps.update.outputs.branch }}
+          base: ${{ inputs.base-branch || github.event.repository.default_branch }}
+          title: Apply Drupal security updates
+          commit-message: Apply Drupal security updates
+          body-path: ${{ steps.config.outputs.directory }}/pull-request-body.md
+          draft: ${{ inputs.draft }}

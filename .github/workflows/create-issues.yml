@@ -1,0 +1,47 @@
+name: Create Drupal security issues
+
+on:
+  workflow_call:
+    inputs:
+      affected-advisories: {description: Compact JSON array from receiver.yml, required: true, type: string}
+      test: {description: Whether this is a synthetic test, required: true, type: boolean}
+
+jobs:
+  create-issues:
+    if: inputs.test == false && github.event.client_payload.test != true && inputs.affected-advisories != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Create or update one issue per advisory
+        env:
+          AFFECTED_ADVISORIES: ${{ inputs.affected-advisories }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$AFFECTED_ADVISORIES" > affected-advisories.json
+          jq -e 'type == "array" and length > 0 and all(.[];
+            (.advisory_id | type == "string") and
+            (.advisory_id | test("^SA-(CORE|CONTRIB)-[0-9]{4}-[0-9]{3}$")) and
+            (.title | type == "string") and
+            (.url == ("https://www.drupal.org/" + (.advisory_id | ascii_downcase))) and
+            (.composer_package | type == "string") and
+            (.composer_package | test("^drupal/[a-z0-9][a-z0-9_.-]*$")))' affected-advisories.json >/dev/null || {
+            echo "::error::Invalid affected advisory input."
+            exit 1
+          }
+          jq -c '.[]' affected-advisories.json | while IFS= read -r advisory; do
+            id=$(jq -r .advisory_id <<< "$advisory")
+            title="Drupal security: $id"
+            body=$(jq -r '"**" + .title + "**\n\n" + .url + "\n\nPackage: `" + .composer_package + "`\n\n<!-- drupal-security-advisory:" + .advisory_id + " -->"' <<< "$advisory")
+            marker="drupal-security-advisory:$id"
+            number=$(gh issue list --state all --search "\"$marker\" in:body" --limit 100 --json number,body --jq ".[] | select(.body | contains(\"<!-- $marker -->\")) | .number" | head -n1)
+            if [[ -n "$number" ]]; then
+              gh issue edit "$number" --title "$title" --body "$body"
+              gh issue reopen "$number" >/dev/null 2>&1 || true
+            else
+              gh issue create --title "$title" --body "$body"
+            fi
+          done
