@@ -120,7 +120,7 @@ jobs:
           if jq -e 'length > 0' affected-advisories.json >/dev/null; then
             echo "vulnerable=true" >> "$GITHUB_OUTPUT"
             printf '## Drupal security advisories\n\n' >> "$GITHUB_STEP_SUMMARY"
-            jq -r '.[] | "- **\(.advisory_id):** \(.title) — \(.url)"' affected-advisories.json >> "$GITHUB_STEP_SUMMARY"
+            jq -r '.[] | "- **\(.advisory_id):** \(.title) - \(.url)"' affected-advisories.json >> "$GITHUB_STEP_SUMMARY"
           else
             echo "vulnerable=false" >> "$GITHUB_OUTPUT"
           fi

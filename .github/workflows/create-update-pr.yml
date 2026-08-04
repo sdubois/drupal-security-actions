@@ -76,7 +76,7 @@ jobs:
           composer update "${packages[@]}" --with-all-dependencies --no-interaction
           suffix=$(printf '%s' "$BATCH_KEY" | sha256sum | cut -c1-16)
           echo "branch=automation/drupal-security-$suffix" >> "$GITHUB_OUTPUT"
-          { printf 'Updates packages affected by this Drupal security dispatch:\n\n'; jq -r '.[] | "- **\(.advisory_id):** \(.title) — \(.url)"' affected-advisories.json; } > pull-request-body.md
+          { printf 'Updates packages affected by this Drupal security dispatch:\n\n'; jq -r '.[] | "- **\(.advisory_id):** \(.title) - \(.url)"' affected-advisories.json; } > pull-request-body.md
 
       - name: Audit updated locked dependencies
         if: inputs.upload-audit
