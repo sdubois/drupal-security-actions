@@ -95,7 +95,6 @@ jobs:
       - name: Audit locked dependencies
         if: steps.payload.outputs.installed == 'true'
         id: audit
-        continue-on-error: true
         run: |
           set +e
           composer audit --locked --format=json > composer-audit.json
@@ -107,7 +106,11 @@ jobs:
                 [.advisories | to_entries[] as $package | $package.value[] |
                   . + {packageName: (.packageName // $package.key)}]
               else [] end' composer-audit.json > audit-records.json
-          exit "$status"
+          case "$status" in
+            0) echo "findings=false" >> "$GITHUB_OUTPUT" ;;
+            1|2|3) echo "findings=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Composer audit failed with exit code $status."; exit "$status" ;;
+          esac
 
       - name: Match dispatched advisories to Composer findings
         if: steps.payload.outputs.installed == 'true'
@@ -126,8 +129,8 @@ jobs:
           fi
           echo "advisories=$(jq -c . affected-advisories.json)" >> "$GITHUB_OUTPUT"
 
-      - name: Upload failed audit report
-        if: steps.payload.outputs.installed == 'true' && steps.audit.outcome == 'failure'
+      - name: Upload audit report
+        if: steps.audit.outputs.findings == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: composer-security-audit

@@ -28,7 +28,10 @@ jobs:
 ```
 
 The receiver is read-only and exposes `affected`, `affected-advisories`, `test`,
-`batch-key`, and `receiver-version` outputs.
+`batch-key`, and `receiver-version` outputs. Composer findings are handled as
+audit data rather than a failed step. The job fails only when a dispatched
+advisory affects the repository's locked version, or when the audit cannot run
+or return valid JSON.
 
 ## Audit plus draft update PR
 
@@ -109,4 +112,3 @@ are treated as untrusted.
 
 See [VERSIONING.md](VERSIONING.md) for release refs and
 [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
-
