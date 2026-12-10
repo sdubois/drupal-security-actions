@@ -13,7 +13,7 @@ case "$mode" in
     jq -e "type == \"array\" and all(.[];
       $common and
       (
-        ((.advisory_id | test(\"^SA-(CORE|CONTRIB)-[0-9]{4}-[0-9]{3}$\")) and
+        ((.advisory_id | test(\"^SA-(CORE|CONTRIB)-[0-9]{4}-[0-9]{3,}$\")) and
          (.url == (\"https://www.drupal.org/\" + (.advisory_id | ascii_downcase))) and
          (.composer_package | type == \"string\") and
          (.composer_package | test(\"^drupal/[a-z0-9][a-z0-9_.-]*$\"))) or
@@ -26,7 +26,7 @@ case "$mode" in
   affected)
     jq -e "type == \"array\" and length > 0 and all(.[];
       $common and
-      (.advisory_id | test(\"^SA-(CORE|CONTRIB)-[0-9]{4}-[0-9]{3}$\")) and
+      (.advisory_id | test(\"^SA-(CORE|CONTRIB)-[0-9]{4}-[0-9]{3,}$\")) and
       (.url == (\"https://www.drupal.org/\" + (.advisory_id | ascii_downcase))) and
       (.composer_package | type == \"string\") and
       (.composer_package | test(\"^drupal/[a-z0-9][a-z0-9_.-]*$\")))" "$file" >/dev/null

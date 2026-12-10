@@ -24,7 +24,7 @@ jobs:
           printf '%s' "$AFFECTED_ADVISORIES" > affected-advisories.json
           jq -e 'type == "array" and length > 0 and all(.[];
             (.advisory_id | type == "string") and
-            (.advisory_id | test("^SA-(CORE|CONTRIB)-[0-9]{4}-[0-9]{3}$")) and
+            (.advisory_id | test("^SA-(CORE|CONTRIB)-[0-9]{4}-[0-9]{3,}$")) and
             (.title | type == "string") and
             (.url == ("https://www.drupal.org/" + (.advisory_id | ascii_downcase))) and
             (.composer_package | type == "string") and

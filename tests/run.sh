@@ -4,7 +4,7 @@ set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
 
-for fixture in real batched psa-only unaffected synthetic-test; do
+for fixture in real batched psa-only unaffected synthetic-test four-digit; do
   scripts/validate-advisories.sh payload "tests/fixtures/$fixture.json"
 done
 if scripts/validate-advisories.sh payload tests/fixtures/malformed.json; then
