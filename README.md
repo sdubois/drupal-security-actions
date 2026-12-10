@@ -71,6 +71,16 @@ batch-specific branch and `pull-requests: write` so it can open the draft PR.
 It never pushes to the base branch. Optional inputs are `base-branch`, `draft`,
 `php-version`, `php-extensions`, `working-directory`, and `upload-audit`.
 
+**Required repository setting:** enable **Settings → Actions → General →
+Workflow permissions → Allow GitHub Actions to create and approve pull
+requests**. GitHub disables it by default, and `pull-requests: write` in the
+workflow does not override it. For organization-owned repositories, the
+organization's Actions settings must allow it too. Without it, the workflow
+pushes its `automation/drupal-security-*` branch and then fails with "GitHub
+Actions is not permitted to create or approve pull requests". If you set
+`base-branch`, that branch must exist. Synthetic tests never open pull
+requests, so a passing test does not confirm this setting.
+
 ## Audit plus issues
 
 ```yaml
@@ -106,7 +116,7 @@ identified by each canonical advisory ID. Synthetic tests never create issues.
 
 The receiver validates the Dispatcher `source`, `test`, `batch_key`, and
 batched `advisories` fields. It accepts canonical `SA-CORE`, `SA-CONTRIB`, and
-`PSA` identifiers, matches installed Composer packages, and supports both the
+`PSA` identifiers (advisory numbers with three or more digits), matches installed Composer packages, and supports both the
 object and array forms of Composer audit JSON. Event data and all caller inputs
 are treated as untrusted.
 
