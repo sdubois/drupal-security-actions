@@ -1,0 +1,2 @@
+[{"advisory_id":"SA-CONTRIB-2026-0415","title":"Webform - Moderately critical - Access bypass - SA-CONTRIB-2026-0415","url":"https://www.drupal.org/sa-contrib-2026-0415","project_type":"module","project_name":"webform","composer_package":"drupal/webform"},
+ {"advisory_id":"SA-CONTRIB-2026-0416","title":"Token - Critical - Access bypass - SA-CONTRIB-2026-0416","url":"https://www.drupal.org/sa-contrib-2026-0416","project_type":"module","project_name":"token","composer_package":"drupal/token"}]

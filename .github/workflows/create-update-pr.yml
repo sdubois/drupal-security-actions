@@ -12,11 +12,18 @@ on:
       php-extensions: {description: Comma-separated PHP extensions, required: false, type: string, default: ""}
       working-directory: {description: Composer project directory, required: false, type: string, default: "."}
       upload-audit: {description: Upload the post-update audit, required: false, type: boolean, default: true}
+      pull-request-mode: {description: "rolling (one pull request per base branch, rebuilt on every run) or per-batch (one pull request per dispatch)", required: false, type: string, default: rolling}
 
 jobs:
   create-update-pr:
     if: inputs.test == false && github.event.client_payload.test != true && inputs.affected-advisories != '[]'
     runs-on: ubuntu-latest
+    # Rolling runs share one branch, so they run one at a time. GitHub keeps only
+    # the newest pending run in a group; that is safe because every rolling run
+    # rebuilds all outstanding updates from the base branch and audit data.
+    concurrency:
+      group: ${{ inputs.pull-request-mode == 'per-batch' && format('drupal-security-update-pr-{0}', github.run_id) || format('drupal-security-update-pr-{0}', inputs.base-branch || github.event.repository.default_branch) }}
+      cancel-in-progress: false
     permissions:
       contents: write
       pull-requests: write
@@ -31,9 +38,11 @@ jobs:
           BASE_BRANCH: ${{ inputs.base-branch || github.event.repository.default_branch }}
           PHP_EXTENSIONS: ${{ inputs.php-extensions }}
           PHP_VERSION: ${{ inputs.php-version }}
+          PULL_REQUEST_MODE: ${{ inputs.pull-request-mode }}
           WORKING_DIRECTORY: ${{ inputs.working-directory }}
         run: |
           set -euo pipefail
+          [[ "$PULL_REQUEST_MODE" == rolling || "$PULL_REQUEST_MODE" == per-batch ]] || { echo "::error::pull-request-mode must be rolling or per-batch."; exit 1; }
           [[ "$WORKING_DIRECTORY" != /* && "$WORKING_DIRECTORY" != *$'\n'* ]] || exit 1
           [[ "$PHP_VERSION" =~ ^[0-9]+\.[0-9]+$ ]] || exit 1
           [[ "$PHP_EXTENSIONS" =~ ^[A-Za-z0-9_,-]*([[:space:]][A-Za-z0-9_,-]+)*$ ]] || exit 1
@@ -43,6 +52,11 @@ jobs:
           [[ "$candidate/" == "$GITHUB_WORKSPACE/"* ]] || { echo "::error::working-directory escapes the repository."; exit 1; }
           [[ -f "$candidate/composer.json" && -f "$candidate/composer.lock" ]] || { echo "::error::working-directory must contain Composer files."; exit 1; }
           echo "directory=$candidate" >> "$GITHUB_OUTPUT"
+          echo "lockfile=$(realpath --relative-to="$GITHUB_WORKSPACE" "$candidate/composer.lock")" >> "$GITHUB_OUTPUT"
+          # Scratch files stay outside the checkout so they are never committed.
+          scratch="$RUNNER_TEMP/drupal-security"
+          mkdir -p "$scratch"
+          echo "scratch=$scratch" >> "$GITHUB_OUTPUT"
 
       - uses: shivammathur/setup-php@bf6b4fbd49ca58e4608c9c89fba0b8d90bd2a39f # v2.35.5
         with:
@@ -54,39 +68,88 @@ jobs:
         id: update
         env:
           AFFECTED_ADVISORIES: ${{ inputs.affected-advisories }}
+          BASE_BRANCH: ${{ inputs.base-branch || github.event.repository.default_branch }}
           BATCH_KEY: ${{ inputs.batch-key }}
           PROJECT_DIRECTORY: ${{ steps.config.outputs.directory }}
+          PULL_REQUEST_MODE: ${{ inputs.pull-request-mode }}
+          SCRATCH: ${{ steps.config.outputs.scratch }}
         run: |
           set -euo pipefail
           cd "$PROJECT_DIRECTORY"
-          printf '%s' "$AFFECTED_ADVISORIES" > affected-advisories.json
+          printf '%s' "$AFFECTED_ADVISORIES" > "$SCRATCH/affected-advisories.json"
           jq -e 'type == "array" and length > 0 and all(.[];
             (.advisory_id | type == "string") and
             (.advisory_id | test("^SA-(CORE|CONTRIB)-[0-9]{4}-[0-9]{3,}$")) and
             (.title | type == "string") and
             (.url == ("https://www.drupal.org/" + (.advisory_id | ascii_downcase))) and
             (.composer_package | type == "string") and
-            (.composer_package | test("^drupal/[a-z0-9][a-z0-9_.-]*$")))' affected-advisories.json >/dev/null || {
+            (.composer_package | test("^drupal/[a-z0-9][a-z0-9_.-]*$")))' "$SCRATCH/affected-advisories.json" >/dev/null || {
             echo "::error::Invalid affected advisory input."
             exit 1
           }
           [[ "$BATCH_KEY" =~ ^(batch|test):[A-Za-z0-9._:/-]{1,180}$ ]] || { echo "::error::Invalid batch key."; exit 1; }
-          mapfile -t packages < <(jq -r '.[].composer_package' affected-advisories.json | sort -u)
-          if printf '%s\n' "${packages[@]}" | grep -qx drupal/core; then packages+=("drupal/core-*"); fi
+          audit() {
+            local status=0
+            composer audit --locked --format=json > "$SCRATCH/$1.json" || status=$?
+            (( status <= 3 )) || { echo "::error::Composer audit failed with exit code $status."; exit "$status"; }
+            jq -e . "$SCRATCH/$1.json" >/dev/null || { echo "::error::Composer audit returned invalid JSON."; exit 2; }
+            jq 'if (.advisories | type) == "array" then .advisories
+                elif (.advisories | type) == "object" then
+                  [.advisories | to_entries[] as $package | $package.value[] |
+                    . + {packageName: (.packageName // $package.key)}]
+                else [] end' "$SCRATCH/$1.json" > "$SCRATCH/$1-records.json"
+          }
+          audit composer-audit-before
+          if [[ "$PULL_REQUEST_MODE" == rolling ]]; then
+            jq -n --slurpfile batch "$SCRATCH/affected-advisories.json" --slurpfile audit "$SCRATCH/composer-audit-before-records.json" \
+              '{batch: $batch[0], audit: $audit[0]}' > "$SCRATCH/select-input.json"
+            mapfile -t packages < <(jq -r '
+              # Input: {batch: [affected advisories], audit: [normalized Composer audit records]}
+              # Output: the Drupal packages to update, one per line. Every flagged Drupal
+              # package is included, so each run carries all outstanding Drupal updates.
+              [(.batch[].composer_package), (.audit[].packageName)] |
+                map(select(type == "string" and test("^drupal/[a-z0-9][a-z0-9_.-]*$"))) |
+                unique | .[]
+              ' "$SCRATCH/select-input.json")
+            branch="automation/drupal-security-updates-${BASE_BRANCH//\//-}"
+          else
+            mapfile -t packages < <(jq -r '.[].composer_package' "$SCRATCH/affected-advisories.json" | sort -u)
+            branch="automation/drupal-security-$(printf '%s' "$BATCH_KEY" | sha256sum | cut -c1-16)"
+          fi
+          git check-ref-format --branch "$branch" >/dev/null
+          if [[ " ${packages[*]} " == *" drupal/core "* ]]; then packages+=("drupal/core-*"); fi
+          echo "Updating: ${packages[*]}"
           composer update "${packages[@]}" --with-all-dependencies --no-interaction
-          suffix=$(printf '%s' "$BATCH_KEY" | sha256sum | cut -c1-16)
-          echo "branch=automation/drupal-security-$suffix" >> "$GITHUB_OUTPUT"
-          { printf 'Updates packages affected by this Drupal security dispatch:\n\n'; jq -r '.[] | "- **\(.advisory_id):** \(.title) - \(.url)"' affected-advisories.json; } > pull-request-body.md
-
-      - name: Audit updated locked dependencies
-        if: inputs.upload-audit
-        env:
-          PROJECT_DIRECTORY: ${{ steps.config.outputs.directory }}
-        run: |
-          cd "$PROJECT_DIRECTORY"
-          status=0
-          composer audit --locked --format=json > composer-audit-updated.json || status=$?
-          (( status <= 1 )) || exit "$status"
+          audit composer-audit-updated
+          if [[ "$PULL_REQUEST_MODE" == rolling ]]; then
+            jq -n --slurpfile batch "$SCRATCH/affected-advisories.json" \
+              --slurpfile before "$SCRATCH/composer-audit-before-records.json" \
+              --slurpfile after "$SCRATCH/composer-audit-updated-records.json" \
+              '{batch: $batch[0], before: $before[0], after: $after[0]}' > "$SCRATCH/body-input.json"
+            jq -r '
+              # Input: {batch: [affected advisories], before: [audit records], after: [audit records]}
+              # Output: the rolling pull request body as Markdown.
+              def drupal: (.packageName // "") | startswith("drupal/");
+              def key: "\(.packageName) \(.advisoryId)";
+              def item: "- **\(.advisoryId)** `\(.packageName)`: \(.title // "Security advisory")" +
+                (if (.link | type) == "string" then " - \(.link)" else "" end);
+              def section($heading; $items): if ($items | length) > 0 then "\n## \($heading)\n\n" + ($items | sort_by(.packageName, .advisoryId) | map(item) | join("\n")) + "\n" else "" end;
+              (.after | map(key)) as $remaining |
+              (.before | map(select(drupal and (key as $k | $remaining | index($k) | not)))) as $fixed |
+              (.before | map(.packageName)) as $audited |
+              (.batch | map(select(.composer_package as $p | $audited | index($p) | not))) as $requested |
+              "Updates every Drupal package that has a security advisory. This pull request is rebuilt from the base branch whenever a new advisory arrives, so it always contains every outstanding Drupal security update and merges cleanly. Commits pushed to this branch are replaced on the next rebuild.\n" +
+              section("Fixed by this update"; $fixed) +
+              (if ($requested | length) > 0 then "\n## Updated for the latest dispatch\n\nThe Composer audit data did not list these advisories yet, so their packages were updated without confirmation.\n\n" +
+                ($requested | map("- **\(.advisory_id)** `\(.composer_package)`: \(.title) - \(.url)") | join("\n")) + "\n" else "" end) +
+              section("Still affected after updating"; .after | map(select(drupal))) +
+              (if (.after | map(select(drupal)) | length) > 0 then "\nNo installable release fixes these yet, or a version constraint in composer.json prevents the update.\n" else "" end) +
+              section("Other Composer advisories (not updated by this workflow)"; .after | map(select(drupal | not)))
+              ' "$SCRATCH/body-input.json" > "$SCRATCH/pull-request-body.md"
+          else
+            { printf 'Updates packages affected by this Drupal security dispatch:\n\n'; jq -r '.[] | "- **\(.advisory_id):** \(.title) - \(.url)"' "$SCRATCH/affected-advisories.json"; } > "$SCRATCH/pull-request-body.md"
+          fi
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
 
       - name: Upload post-update audit
         if: always() && inputs.upload-audit
@@ -94,8 +157,9 @@ jobs:
         with:
           name: composer-security-post-update-audit
           path: |
-            ${{ steps.config.outputs.directory }}/composer-audit-updated.json
-            ${{ steps.config.outputs.directory }}/affected-advisories.json
+            ${{ steps.config.outputs.scratch }}/composer-audit-before.json
+            ${{ steps.config.outputs.scratch }}/composer-audit-updated.json
+            ${{ steps.config.outputs.scratch }}/affected-advisories.json
           if-no-files-found: ignore
 
       - name: Open draft update pull request
@@ -106,5 +170,6 @@ jobs:
           base: ${{ inputs.base-branch || github.event.repository.default_branch }}
           title: Apply Drupal security updates
           commit-message: Apply Drupal security updates
-          body-path: ${{ steps.config.outputs.directory }}/pull-request-body.md
+          body-path: ${{ steps.config.outputs.scratch }}/pull-request-body.md
+          add-paths: ${{ steps.config.outputs.lockfile }}
           draft: ${{ inputs.draft }}

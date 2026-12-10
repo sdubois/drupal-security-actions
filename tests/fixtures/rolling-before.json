@@ -1,0 +1,4 @@
+[{"advisoryId":"SA-CONTRIB-2026-0396","packageName":"drupal/webform","title":"Webform - Critical - Cross-site scripting - SA-CONTRIB-2026-0396","link":"https://www.drupal.org/sa-contrib-2026-0396"},
+ {"advisoryId":"SA-CONTRIB-2026-381","packageName":"drupal/geofield_map","title":"Geofield Map - Moderately critical - Cross-site scripting - SA-CONTRIB-2026-381","link":"https://www.drupal.org/sa-contrib-2026-381"},
+ {"advisoryId":"SA-CONTRIB-2026-100","packageName":"drupal/unfixed","title":"Unfixed - Critical - Access bypass - SA-CONTRIB-2026-100","link":"https://www.drupal.org/sa-contrib-2026-100"},
+ {"advisoryId":"PKSA-t92s-1vck-jm9n","packageName":"composer/composer","title":"Code execution via script commands","link":null}]

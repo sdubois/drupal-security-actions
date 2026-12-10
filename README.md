@@ -66,10 +66,28 @@ jobs:
       php-extensions: gd, intl, pdo_mysql, zip
 ```
 
-The caller grants `contents: write` so the workflow can push its unique
-batch-specific branch and `pull-requests: write` so it can open the draft PR.
-It never pushes to the base branch. Optional inputs are `base-branch`, `draft`,
-`php-version`, `php-extensions`, `working-directory`, and `upload-audit`.
+The workflow keeps **one rolling pull request per base branch** on the
+`automation/drupal-security-updates-<base>` branch. Every run rebuilds that
+branch from the current base: it audits the base branch's `composer.lock`,
+updates every Drupal package with a security advisory plus the packages in the
+incoming dispatch, and replaces the pull request's commit and description.
+Several advisories arriving together therefore produce one pull request rather
+than several that conflict in `composer.lock`. Merge it whenever it is ready;
+the next advisory opens a fresh one. Its description lists the advisories it
+fixes (comparing audits before and after the update), any Drupal advisory still
+unfixed, and other Composer advisories it leaves alone. Commits pushed to the
+branch by hand are replaced on the next rebuild. Runs for the same base branch
+are serialized; if GitHub drops a queued run, the next run still includes its
+updates because they come from the audit. Only `composer.lock` is committed.
+
+Set `pull-request-mode: per-batch` to restore the earlier behavior of one
+pull request per dispatch on a batch-specific branch. Those pull requests can
+conflict with each other.
+
+The caller grants `contents: write` so the workflow can push its update branch
+and `pull-requests: write` so it can open the draft PR. It never pushes to the
+base branch. Optional inputs are `base-branch`, `draft`, `php-version`,
+`php-extensions`, `working-directory`, `upload-audit`, and `pull-request-mode`.
 
 **Required repository setting:** enable **Settings → Actions → General →
 Workflow permissions → Allow GitHub Actions to create and approve pull

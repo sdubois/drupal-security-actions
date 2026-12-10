@@ -40,4 +40,45 @@ if grep -Fq 'continue-on-error: true' < <(grep -A4 -F 'name: Audit locked depend
   echo "Composer findings would still render the audit step as a failure" >&2
   exit 1
 fi
+jq -n \
+  --slurpfile batch tests/fixtures/rolling-batch.json \
+  --slurpfile audit tests/fixtures/rolling-before.json \
+  '{batch: $batch[0], audit: $audit[0]}' |
+  jq -r -f scripts/select-update-packages.jq > /tmp/rolling-packages.txt
+diff <(printf '%s\n' drupal/geofield_map drupal/token drupal/unfixed drupal/webform) /tmp/rolling-packages.txt
+
+jq -n \
+  --slurpfile batch tests/fixtures/rolling-batch.json \
+  --slurpfile before tests/fixtures/rolling-before.json \
+  --slurpfile after tests/fixtures/rolling-after.json \
+  '{batch: $batch[0], before: $before[0], after: $after[0]}' |
+  jq -r -f scripts/update-pr-body.jq > /tmp/rolling-body.md
+grep -Fq 'SA-CONTRIB-2026-0396' < <(awk '/^## Fixed/,/^## Updated/' /tmp/rolling-body.md)
+grep -Fq 'SA-CONTRIB-2026-381' < <(awk '/^## Fixed/,/^## Updated/' /tmp/rolling-body.md)
+grep -Fq 'SA-CONTRIB-2026-0416' < <(awk '/^## Updated/,/^## Still/' /tmp/rolling-body.md)
+grep -Fq 'SA-CONTRIB-2026-100' < <(awk '/^## Still/,/^## Other/' /tmp/rolling-body.md)
+grep -Fq 'composer/composer' < <(awk '/^## Other/,0' /tmp/rolling-body.md)
+if grep -Fq 'SA-CONTRIB-2026-0415' /tmp/rolling-body.md; then
+  echo "an advisory already in the audit data was listed as unconfirmed" >&2
+  exit 1
+fi
+
+# The reusable workflow cannot read this repository's scripts at run time, so it
+# embeds them. Every script line must appear verbatim in the workflow.
+for script in scripts/select-update-packages.jq scripts/update-pr-body.jq; do
+  while IFS= read -r line; do
+    [[ -z "${line// }" ]] && continue
+    grep -Fq -- "$line" .github/workflows/create-update-pr.yml || {
+      echo "$script is out of sync with create-update-pr.yml: $line" >&2
+      exit 1
+    }
+  done < "$script"
+done
+# shellcheck disable=SC2016 # A literal GitHub expression, not a shell expansion.
+grep -Fq 'add-paths: ${{ steps.config.outputs.lockfile }}' .github/workflows/create-update-pr.yml
+if grep -E '^\s+(printf|jq|composer).*> *(affected-advisories|pull-request-body|composer-audit)' .github/workflows/create-update-pr.yml; then
+  echo "create-update-pr.yml writes scratch files into the checkout" >&2
+  exit 1
+fi
+
 echo "Payload and audit fixture tests passed."
