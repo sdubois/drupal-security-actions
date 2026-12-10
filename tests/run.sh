@@ -36,7 +36,7 @@ grep -Eq "inputs.test == false.*client_payload.test != true" .github/workflows/c
 grep -Eq "inputs.test == false.*client_payload.test != true" .github/workflows/create-issues.yml
 grep -Fq '1|2|3) echo "findings=true"' .github/workflows/receiver.yml
 grep -Fq "if: steps.audit.outputs.findings == 'true'" .github/workflows/receiver.yml
-if grep -A4 -F 'name: Audit locked dependencies' .github/workflows/receiver.yml | grep -Fq 'continue-on-error: true'; then
+if grep -Fq 'continue-on-error: true' < <(grep -A4 -F 'name: Audit locked dependencies' .github/workflows/receiver.yml); then
   echo "Composer findings would still render the audit step as a failure" >&2
   exit 1
 fi
