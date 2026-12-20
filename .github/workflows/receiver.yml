@@ -2,6 +2,12 @@ name: Drupal security advisory receiver
 
 on:
   workflow_call:
+    inputs:
+      fail-on-affected:
+        description: Mark the run as failed when a locked package is affected
+        required: false
+        type: boolean
+        default: true
     outputs:
       affected:
         description: Whether a dispatched advisory affects a locked package
@@ -48,9 +54,12 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$GITHUB_EVENT_NAME" != repository_dispatch ]]; then
+            # Scheduled and manual runs sweep every outstanding Drupal advisory
+            # in the audit, catching anything a dispatch could not confirm.
             printf '[]\n' > advisories.json
-            BATCH_KEY=""
+            BATCH_KEY="batch:sweep:$GITHUB_RUN_ID"
             IS_TEST=false
+            echo "sweep=true" >> "$GITHUB_OUTPUT"
           elif [[ "$ADVISORY_SOURCE" != drupal-security-dispatcher ]]; then
             echo "::error::Invalid advisory source."
             exit 1
@@ -90,7 +99,11 @@ jobs:
               printf '%s\n' "$advisory"
             fi
           done | jq -s '.' > installed-advisories.json
-          [[ $(jq length installed-advisories.json) -gt 0 ]] && echo "installed=true" >> "$GITHUB_OUTPUT" || echo "installed=false" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" != repository_dispatch || $(jq length installed-advisories.json) -gt 0 ]]; then
+            echo "installed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "installed=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Audit locked dependencies
         if: steps.payload.outputs.installed == 'true'
@@ -112,14 +125,30 @@ jobs:
             *) echo "::error::Composer audit failed with exit code $status."; exit "$status" ;;
           esac
 
-      - name: Match dispatched advisories to Composer findings
+      - name: Match advisories to Composer findings
         if: steps.payload.outputs.installed == 'true'
         id: affected
+        env:
+          SWEEP: ${{ steps.payload.outputs.sweep == 'true' }}
         run: |
-          jq --slurpfile audit audit-records.json '[.[] | . as $advisory |
-            select(any($audit[0][]; .packageName == $advisory.composer_package and
-              any(.. | strings; ascii_downcase | contains($advisory.advisory_id | ascii_downcase))))]' \
-            installed-advisories.json > affected-advisories.json
+          if [[ "$SWEEP" == true ]]; then
+            jq '
+              # Input: normalized Composer audit records
+              # Output: every outstanding Drupal advisory as dispatcher-shaped entries.
+              [.[] | select((.packageName | type) == "string" and (.packageName | test("^drupal/[a-z0-9][a-z0-9_.-]*$"))) |
+                . as $record |
+                ([$record | .. | strings | scan("(?i)\\bSA-(?:CORE|CONTRIB)-[0-9]{4}-[0-9]{3,}\\b") | ascii_upcase] | first) as $id |
+                select($id != null) |
+                {advisory_id: $id, title: (($record.title // "Security advisory") | tostring),
+                 url: ("https://www.drupal.org/" + ($id | ascii_downcase)), composer_package: $record.packageName}] |
+                unique_by([.advisory_id, .composer_package])
+              ' audit-records.json > affected-advisories.json
+          else
+            jq --slurpfile audit audit-records.json '[.[] | . as $advisory |
+              select(any($audit[0][]; .packageName == $advisory.composer_package and
+                any(.. | strings; ascii_downcase | contains($advisory.advisory_id | ascii_downcase))))]' \
+              installed-advisories.json > affected-advisories.json
+          fi
           if jq -e 'length > 0' affected-advisories.json >/dev/null; then
             echo "vulnerable=true" >> "$GITHUB_OUTPUT"
             printf '## Drupal security advisories\n\n' >> "$GITHUB_STEP_SUMMARY"
@@ -141,5 +170,5 @@ jobs:
           if-no-files-found: ignore
 
       - name: Fail for affected locked dependencies
-        if: steps.affected.outputs.vulnerable == 'true'
+        if: steps.affected.outputs.vulnerable == 'true' && inputs.fail-on-affected
         run: exit 1

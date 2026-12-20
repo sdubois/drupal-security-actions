@@ -22,7 +22,7 @@ jobs:
     # the newest pending run in a group; that is safe because every rolling run
     # rebuilds all outstanding updates from the base branch and audit data.
     concurrency:
-      group: ${{ inputs.pull-request-mode == 'per-batch' && format('drupal-security-update-pr-{0}', github.run_id) || format('drupal-security-update-pr-{0}', inputs.base-branch || github.event.repository.default_branch) }}
+      group: ${{ inputs.pull-request-mode == 'per-batch' && format('drupal-security-update-pr-{0}', github.run_id) || format('drupal-security-update-pr-{0}', inputs.base-branch || github.event.repository.default_branch || github.ref_name) }}
       cancel-in-progress: false
     permissions:
       contents: write
@@ -30,12 +30,12 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ inputs.base-branch || github.event.repository.default_branch }}
+          ref: ${{ inputs.base-branch || github.event.repository.default_branch || github.ref_name }}
 
       - name: Validate caller configuration
         id: config
         env:
-          BASE_BRANCH: ${{ inputs.base-branch || github.event.repository.default_branch }}
+          BASE_BRANCH: ${{ inputs.base-branch || github.event.repository.default_branch || github.ref_name }}
           PHP_EXTENSIONS: ${{ inputs.php-extensions }}
           PHP_VERSION: ${{ inputs.php-version }}
           PULL_REQUEST_MODE: ${{ inputs.pull-request-mode }}
@@ -68,7 +68,7 @@ jobs:
         id: update
         env:
           AFFECTED_ADVISORIES: ${{ inputs.affected-advisories }}
-          BASE_BRANCH: ${{ inputs.base-branch || github.event.repository.default_branch }}
+          BASE_BRANCH: ${{ inputs.base-branch || github.event.repository.default_branch || github.ref_name }}
           BATCH_KEY: ${{ inputs.batch-key }}
           PROJECT_DIRECTORY: ${{ steps.config.outputs.directory }}
           PULL_REQUEST_MODE: ${{ inputs.pull-request-mode }}
@@ -114,7 +114,11 @@ jobs:
             branch="automation/drupal-security-updates-${BASE_BRANCH//\//-}"
           else
             mapfile -t packages < <(jq -r '.[].composer_package' "$SCRATCH/affected-advisories.json" | sort -u)
-            branch="automation/drupal-security-$(printf '%s' "$BATCH_KEY" | sha256sum | cut -c1-16)"
+            # A scheduled sweep has a new batch key every run; key its branch by the
+            # advisories instead so repeated sweeps update one pull request.
+            branch_key=$BATCH_KEY
+            [[ "$BATCH_KEY" == batch:sweep:* ]] && branch_key=$(jq -r '[.[].advisory_id] | sort | join(",")' "$SCRATCH/affected-advisories.json")
+            branch="automation/drupal-security-$(printf '%s' "$branch_key" | sha256sum | cut -c1-16)"
           fi
           git check-ref-format --branch "$branch" >/dev/null
           if [[ " ${packages[*]} " == *" drupal/core "* ]]; then packages+=("drupal/core-*"); fi
@@ -167,7 +171,7 @@ jobs:
         uses: peter-evans/create-pull-request@271a8d0340265f705b14b6d32b9829c1cb33d45e # v7.0.8
         with:
           branch: ${{ steps.update.outputs.branch }}
-          base: ${{ inputs.base-branch || github.event.repository.default_branch }}
+          base: ${{ inputs.base-branch || github.event.repository.default_branch || github.ref_name }}
           title: Apply Drupal security updates
           commit-message: Apply Drupal security updates
           body-path: ${{ steps.config.outputs.scratch }}/pull-request-body.md

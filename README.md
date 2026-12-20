@@ -17,6 +17,9 @@ name: Drupal security advisory
 on:
   repository_dispatch:
     types: [drupal-security-advisory]
+  schedule:
+    - cron: "23 6 * * *"
+  workflow_dispatch:
 
 permissions: {}
 
@@ -29,9 +32,17 @@ jobs:
 
 The receiver is read-only and exposes `affected`, `affected-advisories`, `test`,
 `batch-key`, and `receiver-version` outputs. Composer findings are handled as
-audit data rather than a failed step. The job fails only when a dispatched
-advisory affects the repository's locked version, or when the audit cannot run
-or return valid JSON.
+audit data rather than a failed step. The job fails only when an advisory
+affects the repository's locked version (unless `fail-on-affected: false`), or
+when the audit cannot run or return valid JSON.
+
+Dispatcher events check only the advisories they carry. Scheduled and manual
+(**Run workflow**) runs sweep instead: every Drupal package that `composer audit`
+flags is treated as affected. The daily sweep catches an advisory whose
+Composer audit data was not yet published when its dispatch arrived, and
+advisories published before the repository was connected. Set
+`fail-on-affected: false` to keep affected runs green, for example when an
+update pull request is the notification.
 
 ## Audit plus draft update PR
 
@@ -40,6 +51,9 @@ name: Drupal security update
 on:
   repository_dispatch:
     types: [drupal-security-advisory]
+  schedule:
+    - cron: "23 6 * * *"
+  workflow_dispatch:
 
 permissions: {}
 
@@ -48,6 +62,8 @@ jobs:
     permissions:
       contents: read
     uses: sdubois/drupal-security-actions/.github/workflows/receiver.yml@v1
+    with:
+      fail-on-affected: false
 
   update:
     needs: audit
@@ -106,6 +122,9 @@ name: Drupal security issues
 on:
   repository_dispatch:
     types: [drupal-security-advisory]
+  schedule:
+    - cron: "23 6 * * *"
+  workflow_dispatch:
 
 permissions: {}
 

@@ -1,0 +1,5 @@
+[{"advisoryId":"SA-CONTRIB-2026-0396","packageName":"drupal/webform","title":"Webform - Critical - Cross-site scripting - SA-CONTRIB-2026-0396","link":"https://www.drupal.org/sa-contrib-2026-0396"},
+ {"advisoryId":"PKSA-abcd-efgh-ijkl","packageName":"drupal/core","title":"Drupal core - Critical","link":"https://www.drupal.org/sa-core-2026-020"},
+ {"advisoryId":"SA-CORE-2026-020","packageName":"drupal/core","title":"Drupal core - Critical","link":"https://www.drupal.org/sa-core-2026-020"},
+ {"advisoryId":"GHSA-xxxx-yyyy-zzzz","packageName":"drupal/core","title":"No Drupal identifier","link":null},
+ {"advisoryId":"PKSA-t92s-1vck-jm9n","packageName":"composer/composer","title":"Code execution via script commands","link":null}]

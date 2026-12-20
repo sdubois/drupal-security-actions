@@ -63,13 +63,23 @@ if grep -Fq 'SA-CONTRIB-2026-0415' /tmp/rolling-body.md; then
   exit 1
 fi
 
-# The reusable workflow cannot read this repository's scripts at run time, so it
-# embeds them. Every script line must appear verbatim in the workflow.
-for script in scripts/select-update-packages.jq scripts/update-pr-body.jq; do
+jq -f scripts/sweep-advisories.jq tests/fixtures/sweep-audit.json > /tmp/sweep-advisories.json
+scripts/validate-advisories.sh affected /tmp/sweep-advisories.json
+jq -e '[.[] | "\(.advisory_id) \(.composer_package)"] ==
+  ["SA-CONTRIB-2026-0396 drupal/webform", "SA-CORE-2026-020 drupal/core"]' /tmp/sweep-advisories.json >/dev/null
+jq -e 'length == 0' < <(jq -f scripts/sweep-advisories.jq <<< '[]') >/dev/null
+grep -Fq "if: steps.affected.outputs.vulnerable == 'true' && inputs.fail-on-affected" .github/workflows/receiver.yml
+
+# The reusable workflows cannot read this repository's scripts at run time, so
+# they embed them. Every script line must appear verbatim in its workflow.
+for pair in select-update-packages.jq:create-update-pr.yml update-pr-body.jq:create-update-pr.yml \
+  sweep-advisories.jq:receiver.yml; do
+  script="scripts/${pair%%:*}"
+  workflow=".github/workflows/${pair#*:}"
   while IFS= read -r line; do
     [[ -z "${line// }" ]] && continue
-    grep -Fq -- "$line" .github/workflows/create-update-pr.yml || {
-      echo "$script is out of sync with create-update-pr.yml: $line" >&2
+    grep -Fq -- "$line" "$workflow" || {
+      echo "$script is out of sync with $workflow: $line" >&2
       exit 1
     }
   done < "$script"
