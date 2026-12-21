@@ -103,7 +103,8 @@ conflict with each other.
 The caller grants `contents: write` so the workflow can push its update branch
 and `pull-requests: write` so it can open the draft PR. It never pushes to the
 base branch. Optional inputs are `base-branch`, `draft`, `php-version`,
-`php-extensions`, `working-directory`, `upload-audit`, and `pull-request-mode`.
+`php-extensions`, `working-directory`, `upload-audit`, `pull-request-mode`, and
+`app-client-id`.
 
 **Required repository setting:** enable **Settings → Actions → General →
 Workflow permissions → Allow GitHub Actions to create and approve pull
@@ -114,6 +115,51 @@ pushes its `automation/drupal-security-*` branch and then fails with "GitHub
 Actions is not permitted to create or approve pull requests". If you set
 `base-branch`, that branch must exist. Synthetic tests never open pull
 requests, so a passing test does not confirm this setting.
+
+### Run CI on update pull requests
+
+GitHub does not start other workflows for pull requests opened with the
+workflow's `GITHUB_TOKEN`, so by default your CI does not run on update pull
+requests. Closing and reopening the pull request starts it by hand. To run CI
+automatically, let the workflow open the pull request with a different token.
+Either option also removes the need for the repository setting above.
+
+- **GitHub App (recommended):** create a GitHub App, or reuse one you own, with
+  repository permissions **Contents: Read and write** and **Pull requests: Read
+  and write**, and install it on the repository. Store its private key as a
+  repository or organization secret, then pass its client ID and key:
+
+  ```yaml
+      with:
+        # ...
+        app-client-id: Iv23liExampleClientId
+      secrets:
+        app-private-key: ${{ secrets.DRUPAL_SECURITY_APP_PRIVATE_KEY }}
+  ```
+
+  The workflow mints a short-lived token limited to the calling repository and
+  those two permissions.
+
+- **Personal access token:** create a fine-grained token for the repository with
+  **Contents** and **Pull requests** read and write, store it as a secret, and
+  pass it instead:
+
+  ```yaml
+      secrets:
+        pull-request-token: ${{ secrets.DRUPAL_SECURITY_PR_TOKEN }}
+  ```
+
+  Update pull requests then appear as opened by you, and the token expires.
+
+### Keep scheduled runs enabled
+
+In a public repository, GitHub disables a workflow that has a schedule after 60
+days without repository activity. The whole workflow stops, including
+Dispatcher events, so a site that rarely changes can quietly lose its security
+alerts. Private repositories are not affected. If the Actions tab shows the
+workflow as disabled, select **Enable workflow**. For a rarely changed public
+repository, consider leaving out `schedule:` and relying on Dispatcher events
+and **Run workflow**.
 
 ## Audit plus issues
 

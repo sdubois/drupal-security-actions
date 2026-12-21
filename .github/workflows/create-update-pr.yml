@@ -13,6 +13,14 @@ on:
       working-directory: {description: Composer project directory, required: false, type: string, default: "."}
       upload-audit: {description: Upload the post-update audit, required: false, type: boolean, default: true}
       pull-request-mode: {description: "rolling (one pull request per base branch, rebuilt on every run) or per-batch (one pull request per dispatch)", required: false, type: string, default: rolling}
+      app-client-id: {description: "Client ID of a GitHub App that opens the pull request so CI runs on it; requires the app-private-key secret", required: false, type: string, default: ""}
+    secrets:
+      app-private-key:
+        description: Private key of the GitHub App named by app-client-id
+        required: false
+      pull-request-token:
+        description: Token with contents and pull-request write access, used instead of GITHUB_TOKEN so CI runs on the pull request
+        required: false
 
 jobs:
   create-update-pr:
@@ -166,10 +174,30 @@ jobs:
             ${{ steps.config.outputs.scratch }}/affected-advisories.json
           if-no-files-found: ignore
 
+      # Pull requests opened with GITHUB_TOKEN do not trigger other workflows, so
+      # repository CI never runs on them. A GitHub App or personal token avoids that.
+      - name: Select repository for GitHub App token
+        if: success() && inputs.app-client-id != ''
+        id: app-repository
+        run: echo "name=${GITHUB_REPOSITORY#*/}" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub App token
+        if: success() && inputs.app-client-id != ''
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.app-repository.outputs.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Open draft update pull request
         if: success()
         uses: peter-evans/create-pull-request@271a8d0340265f705b14b6d32b9829c1cb33d45e # v7.0.8
         with:
+          token: ${{ steps.app-token.outputs.token || secrets.pull-request-token || github.token }}
           branch: ${{ steps.update.outputs.branch }}
           base: ${{ inputs.base-branch || github.event.repository.default_branch || github.ref_name }}
           title: Apply Drupal security updates

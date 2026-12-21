@@ -91,4 +91,10 @@ if grep -E '^\s+(printf|jq|composer).*> *(affected-advisories|pull-request-body|
   exit 1
 fi
 
+# A caller-supplied App or personal token must take precedence so CI runs on the
+# pull request; GITHUB_TOKEN remains the fallback.
+# shellcheck disable=SC2016 # A literal GitHub expression, not a shell expansion.
+grep -Fq 'token: ${{ steps.app-token.outputs.token || secrets.pull-request-token || github.token }}' .github/workflows/create-update-pr.yml
+grep -Fq 'permission-pull-requests: write' .github/workflows/create-update-pr.yml
+
 echo "Payload and audit fixture tests passed."
