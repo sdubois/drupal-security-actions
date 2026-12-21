@@ -31,8 +31,9 @@ jobs:
 ```
 
 The receiver is read-only and exposes `affected`, `affected-advisories`, `test`,
-`batch-key`, `receiver-version`, `psas`, `core-version`, and `core-supported`
-outputs. On every run it also checks the locked `drupal/core` minor version
+`batch-key`, `receiver-version`, `psas`, `core-version`, `core-supported`, and
+`audit-findings` outputs. `audit-findings` is true when `composer audit` reported
+an advisory for any locked package, Drupal or not. On every run it also checks the locked `drupal/core` minor version
 against Drupal.org's supported branches and warns in the job summary when it no
 longer receives security updates. Composer findings are handled as
 audit data rather than a failed step. The job fails only when an advisory
@@ -106,8 +107,8 @@ conflict with each other.
 The caller grants `contents: write` so the workflow can push its update branch
 and `pull-requests: write` so it can open the draft PR. It never pushes to the
 base branch. Optional inputs are `base-branch`, `draft`, `php-version`,
-`php-extensions`, `working-directory`, `upload-audit`, `pull-request-mode`, and
-`app-client-id`.
+`php-extensions`, `working-directory`, `upload-audit`, `pull-request-mode`,
+`update-scope`, and `app-client-id`.
 
 **Required repository setting:** enable **Settings → Actions → General →
 Workflow permissions → Allow GitHub Actions to create and approve pull
@@ -118,6 +119,28 @@ pushes its `automation/drupal-security-*` branch and then fails with "GitHub
 Actions is not permitted to create or approve pull requests". If you set
 `base-branch`, that branch must exist. Synthetic tests never open pull
 requests, so a passing test does not confirm this setting.
+
+### Update non-Drupal packages too
+
+By default the workflow updates only Drupal packages and lists other Composer
+advisories, such as ones for Guzzle or Symfony, in the pull request description.
+Set `update-scope: all` to update every package that `composer audit` flags in
+the same rolling pull request, and let the job run when the audit finds any
+advisory, not only a Drupal one:
+
+```yaml
+  update:
+    needs: audit
+    if: ${{ always() && needs.audit.outputs.test != 'true' && (needs.audit.outputs.affected == 'true' || needs.audit.outputs['audit-findings'] == 'true') }}
+    # ...permissions and uses as above
+    with:
+      # ...inputs as above
+      update-scope: all
+```
+
+Dispatcher events concern Drupal advisories, so the daily scheduled run is what
+picks up other packages' advisories. `update-scope` applies to the rolling mode.
+A run that finds nothing to update exits without changing anything.
 
 ### Run CI on update pull requests
 

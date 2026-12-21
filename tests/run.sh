@@ -119,9 +119,31 @@ sed -n '/^# BEGIN embedded in receiver.yml$/,/^# END embedded in receiver.yml$/p
     exit 1
   }
 done
-for output in psas core-version core-supported; do
+for output in psas core-version core-supported audit-findings; do
   grep -Eq "^      $output:\$" .github/workflows/receiver.yml || { echo "receiver.yml does not expose $output" >&2; exit 1; }
 done
 grep -Fq "if: inputs.test == false && github.event.client_payload.test != true" .github/workflows/create-notice-issues.yml
+
+# Scope "all" also updates non-Drupal packages and reports them as fixed or still affected.
+jq -n --slurpfile batch tests/fixtures/rolling-batch.json --slurpfile audit tests/fixtures/rolling-before.json \
+  '{batch: $batch[0], audit: $audit[0], scope: "all"}' | jq -r -f scripts/select-update-packages.jq > /tmp/rolling-all.txt
+diff <(printf '%s\n' composer/composer drupal/geofield_map drupal/token drupal/unfixed drupal/webform) /tmp/rolling-all.txt
+jq -n --slurpfile audit tests/fixtures/rolling-before.json '{batch: [], audit: $audit[0], scope: "all"}' |
+  jq -r -f scripts/select-update-packages.jq | grep -Fxq composer/composer
+invalid=$(jq -n '{batch: [], audit: [{packageName: "evil/../name"}, {packageName: "Bad/Upper"}], scope: "all"}' |
+  jq -r -f scripts/select-update-packages.jq)
+[[ -z "$invalid" ]] || { echo "invalid package names were selected: $invalid" >&2; exit 1; }
+jq -n --slurpfile batch tests/fixtures/rolling-batch.json --slurpfile before tests/fixtures/rolling-before.json \
+  --slurpfile after tests/fixtures/rolling-after.json '{batch: $batch[0], before: $before[0], after: $after[0], scope: "all"}' |
+  jq -r -f scripts/update-pr-body.jq > /tmp/rolling-body-all.md
+grep -Fq 'composer/composer' < <(awk '/^## Still/,0' /tmp/rolling-body-all.md)
+if grep -Fq '## Other Composer advisories' /tmp/rolling-body-all.md; then
+  echo "scope all left an advisory outside the update" >&2
+  exit 1
+fi
+grep -Fq 'Updates every package that has a security advisory' /tmp/rolling-body-all.md
+# composer update without package names would update everything.
+# shellcheck disable=SC2016 # A literal shell expression, not an expansion.
+grep -Fq 'if (( ${#packages[@]} == 0 )); then' .github/workflows/create-update-pr.yml
 
 echo "Payload and audit fixture tests passed."

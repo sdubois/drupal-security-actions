@@ -13,6 +13,7 @@ on:
       working-directory: {description: Composer project directory, required: false, type: string, default: "."}
       upload-audit: {description: Upload the post-update audit, required: false, type: boolean, default: true}
       pull-request-mode: {description: "rolling (one pull request per base branch, rebuilt on every run) or per-batch (one pull request per dispatch)", required: false, type: string, default: rolling}
+      update-scope: {description: "drupal (update flagged Drupal packages) or all (also update every other package composer audit flags; rolling mode only)", required: false, type: string, default: drupal}
       app-client-id: {description: "Client ID of a GitHub App that opens the pull request so CI runs on it; requires the app-private-key secret", required: false, type: string, default: ""}
     secrets:
       app-private-key:
@@ -24,7 +25,7 @@ on:
 
 jobs:
   create-update-pr:
-    if: inputs.test == false && github.event.client_payload.test != true && inputs.affected-advisories != '[]'
+    if: inputs.test == false && github.event.client_payload.test != true && (inputs.affected-advisories != '[]' || inputs.update-scope == 'all')
     runs-on: ubuntu-latest
     # Rolling runs share one branch, so they run one at a time. GitHub keeps only
     # the newest pending run in a group; that is safe because every rolling run
@@ -47,10 +48,12 @@ jobs:
           PHP_EXTENSIONS: ${{ inputs.php-extensions }}
           PHP_VERSION: ${{ inputs.php-version }}
           PULL_REQUEST_MODE: ${{ inputs.pull-request-mode }}
+          UPDATE_SCOPE: ${{ inputs.update-scope }}
           WORKING_DIRECTORY: ${{ inputs.working-directory }}
         run: |
           set -euo pipefail
           [[ "$PULL_REQUEST_MODE" == rolling || "$PULL_REQUEST_MODE" == per-batch ]] || { echo "::error::pull-request-mode must be rolling or per-batch."; exit 1; }
+          [[ "$UPDATE_SCOPE" == drupal || "$UPDATE_SCOPE" == all ]] || { echo "::error::update-scope must be drupal or all."; exit 1; }
           [[ "$WORKING_DIRECTORY" != /* && "$WORKING_DIRECTORY" != *$'\n'* ]] || exit 1
           [[ "$PHP_VERSION" =~ ^[0-9]+\.[0-9]+$ ]] || exit 1
           [[ "$PHP_EXTENSIONS" =~ ^[A-Za-z0-9_,-]*([[:space:]][A-Za-z0-9_,-]+)*$ ]] || exit 1
@@ -81,11 +84,12 @@ jobs:
           PROJECT_DIRECTORY: ${{ steps.config.outputs.directory }}
           PULL_REQUEST_MODE: ${{ inputs.pull-request-mode }}
           SCRATCH: ${{ steps.config.outputs.scratch }}
+          UPDATE_SCOPE: ${{ inputs.update-scope }}
         run: |
           set -euo pipefail
           cd "$PROJECT_DIRECTORY"
           printf '%s' "$AFFECTED_ADVISORIES" > "$SCRATCH/affected-advisories.json"
-          jq -e 'type == "array" and length > 0 and all(.[];
+          jq -e --arg scope "$UPDATE_SCOPE" 'type == "array" and (length > 0 or $scope == "all") and all(.[];
             (.advisory_id | type == "string") and
             (.advisory_id | test("^SA-(CORE|CONTRIB)-[0-9]{4}-[0-9]{3,}$")) and
             (.title | type == "string") and
@@ -110,13 +114,16 @@ jobs:
           audit composer-audit-before
           if [[ "$PULL_REQUEST_MODE" == rolling ]]; then
             jq -n --slurpfile batch "$SCRATCH/affected-advisories.json" --slurpfile audit "$SCRATCH/composer-audit-before-records.json" \
-              '{batch: $batch[0], audit: $audit[0]}' > "$SCRATCH/select-input.json"
+              --arg scope "$UPDATE_SCOPE" '{batch: $batch[0], audit: $audit[0], scope: $scope}' > "$SCRATCH/select-input.json"
             mapfile -t packages < <(jq -r '
-              # Input: {batch: [affected advisories], audit: [normalized Composer audit records]}
-              # Output: the Drupal packages to update, one per line. Every flagged Drupal
-              # package is included, so each run carries all outstanding Drupal updates.
+              # Input: {batch: [affected advisories], audit: [normalized Composer audit records], scope: "drupal" or "all"}
+              # Output: the packages to update, one per line. Every flagged Drupal package is
+              # included, so each run carries all outstanding Drupal updates; scope "all" adds
+              # every other flagged package.
+              (if .scope == "all" then "^[a-z0-9]([_.-]?[a-z0-9]+)*/[a-z0-9](([_.]|-{1,2})?[a-z0-9]+)*$"
+               else "^drupal/[a-z0-9][a-z0-9_.-]*$" end) as $name |
               [(.batch[].composer_package), (.audit[].packageName)] |
-                map(select(type == "string" and test("^drupal/[a-z0-9][a-z0-9_.-]*$"))) |
+                map(select(type == "string" and test($name))) |
                 unique | .[]
               ' "$SCRATCH/select-input.json")
             branch="automation/drupal-security-updates-${BASE_BRANCH//\//-}"
@@ -129,6 +136,11 @@ jobs:
             branch="automation/drupal-security-$(printf '%s' "$branch_key" | sha256sum | cut -c1-16)"
           fi
           git check-ref-format --branch "$branch" >/dev/null
+          if (( ${#packages[@]} == 0 )); then
+            echo "No package has an outstanding security advisory to update."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ " ${packages[*]} " == *" drupal/core "* ]]; then packages+=("drupal/core-*"); fi
           echo "Updating: ${packages[*]}"
           composer update "${packages[@]}" --with-all-dependencies --no-interaction
@@ -137,26 +149,30 @@ jobs:
             jq -n --slurpfile batch "$SCRATCH/affected-advisories.json" \
               --slurpfile before "$SCRATCH/composer-audit-before-records.json" \
               --slurpfile after "$SCRATCH/composer-audit-updated-records.json" \
-              '{batch: $batch[0], before: $before[0], after: $after[0]}' > "$SCRATCH/body-input.json"
+              --arg scope "$UPDATE_SCOPE" '{batch: $batch[0], before: $before[0], after: $after[0], scope: $scope}' > "$SCRATCH/body-input.json"
             jq -r '
-              # Input: {batch: [affected advisories], before: [audit records], after: [audit records]}
+              # Input: {batch: [affected advisories], before: [audit records], after: [audit records], scope: "drupal" or "all"}
               # Output: the rolling pull request body as Markdown.
+              (.scope == "all") as $all |
               def drupal: (.packageName // "") | startswith("drupal/");
+              def updated: $all or drupal;
               def key: "\(.packageName) \(.advisoryId)";
               def item: "- **\(.advisoryId)** `\(.packageName)`: \(.title // "Security advisory")" +
                 (if (.link | type) == "string" then " - \(.link)" else "" end);
               def section($heading; $items): if ($items | length) > 0 then "\n## \($heading)\n\n" + ($items | sort_by(.packageName, .advisoryId) | map(item) | join("\n")) + "\n" else "" end;
               (.after | map(key)) as $remaining |
-              (.before | map(select(drupal and (key as $k | $remaining | index($k) | not)))) as $fixed |
+              (.before | map(select(updated and (key as $k | $remaining | index($k) | not)))) as $fixed |
               (.before | map(.packageName)) as $audited |
               (.batch | map(select(.composer_package as $p | $audited | index($p) | not))) as $requested |
-              "Updates every Drupal package that has a security advisory. This pull request is rebuilt from the base branch whenever a new advisory arrives, so it always contains every outstanding Drupal security update and merges cleanly. Commits pushed to this branch are replaced on the next rebuild.\n" +
+              (if $all then "Updates every package that has a security advisory" else "Updates every Drupal package that has a security advisory" end) +
+              ". This pull request is rebuilt from the base branch whenever a new advisory arrives, so it always contains every outstanding " +
+              (if $all then "" else "Drupal " end) + "security update and merges cleanly. Commits pushed to this branch are replaced on the next rebuild.\n" +
               section("Fixed by this update"; $fixed) +
               (if ($requested | length) > 0 then "\n## Updated for the latest dispatch\n\nThe Composer audit data did not list these advisories yet, so their packages were updated without confirmation.\n\n" +
                 ($requested | map("- **\(.advisory_id)** `\(.composer_package)`: \(.title) - \(.url)") | join("\n")) + "\n" else "" end) +
-              section("Still affected after updating"; .after | map(select(drupal))) +
-              (if (.after | map(select(drupal)) | length) > 0 then "\nNo installable release fixes these yet, or a version constraint in composer.json prevents the update.\n" else "" end) +
-              section("Other Composer advisories (not updated by this workflow)"; .after | map(select(drupal | not)))
+              section("Still affected after updating"; .after | map(select(updated))) +
+              (if (.after | map(select(updated)) | length) > 0 then "\nNo installable release fixes these yet, or a version constraint in composer.json prevents the update.\n" else "" end) +
+              section("Other Composer advisories (not updated by this workflow)"; .after | map(select(updated | not)))
               ' "$SCRATCH/body-input.json" > "$SCRATCH/pull-request-body.md"
           else
             { printf 'Updates packages affected by this Drupal security dispatch:\n\n'; jq -r '.[] | "- **\(.advisory_id):** \(.title) - \(.url)"' "$SCRATCH/affected-advisories.json"; } > "$SCRATCH/pull-request-body.md"
@@ -177,12 +193,12 @@ jobs:
       # Pull requests opened with GITHUB_TOKEN do not trigger other workflows, so
       # repository CI never runs on them. A GitHub App or personal token avoids that.
       - name: Select repository for GitHub App token
-        if: success() && inputs.app-client-id != ''
+        if: success() && steps.update.outputs.skip != 'true' && inputs.app-client-id != ''
         id: app-repository
         run: echo "name=${GITHUB_REPOSITORY#*/}" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub App token
-        if: success() && inputs.app-client-id != ''
+        if: success() && steps.update.outputs.skip != 'true' && inputs.app-client-id != ''
         id: app-token
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
@@ -194,7 +210,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Open draft update pull request
-        if: success()
+        if: success() && steps.update.outputs.skip != 'true'
         uses: peter-evans/create-pull-request@271a8d0340265f705b14b6d32b9829c1cb33d45e # v7.0.8
         with:
           token: ${{ steps.app-token.outputs.token || secrets.pull-request-token || github.token }}
