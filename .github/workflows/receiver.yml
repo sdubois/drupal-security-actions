@@ -24,6 +24,15 @@ on:
       receiver-version:
         description: Major version of this reusable receiver
         value: ${{ jobs.inspect-and-audit.outputs.receiver-version }}
+      psas:
+        description: Compact JSON array of Drupal public service announcements in the event
+        value: ${{ jobs.inspect-and-audit.outputs.psas }}
+      core-version:
+        description: Locked drupal/core version, or empty when unknown
+        value: ${{ jobs.inspect-and-audit.outputs.core-version }}
+      core-supported:
+        description: Whether Drupal.org still provides security support for the locked core minor version (true, false, or empty when unknown)
+        value: ${{ jobs.inspect-and-audit.outputs.core-supported }}
 
 jobs:
   inspect-and-audit:
@@ -36,6 +45,9 @@ jobs:
       test: ${{ steps.payload.outputs.test || 'false' }}
       batch-key: ${{ steps.payload.outputs.batch-key || '' }}
       receiver-version: v1
+      psas: ${{ steps.payload.outputs.psas || '[]' }}
+      core-version: ${{ steps.core.outputs.core-version || '' }}
+      core-supported: ${{ steps.core.outputs.core-supported || '' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
@@ -87,6 +99,7 @@ jobs:
           echo "batch-key=$BATCH_KEY" >> "$GITHUB_OUTPUT"
 
           jq '[.[] | select(.advisory_id | startswith("PSA-"))]' advisories.json > psas.json
+          echo "psas=$(jq -c . psas.json)" >> "$GITHUB_OUTPUT"
           if jq -e 'length > 0' psas.json >/dev/null; then
             printf '## Informational Drupal PSAs\n\n' >> "$GITHUB_STEP_SUMMARY"
             jq -r '.[] | "- **[\(.advisory_id)](\(.url)):** \(.title)"' psas.json >> "$GITHUB_STEP_SUMMARY"
@@ -103,6 +116,35 @@ jobs:
             echo "installed=true" >> "$GITHUB_OUTPUT"
           else
             echo "installed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check Drupal core security support
+        id: core
+        run: |
+          set -euo pipefail
+          lock=composer.lock
+          history="$RUNNER_TEMP/drupal-release-history.xml"
+          curl -fsSL --max-time 20 -A "drupal-security-actions (+https://github.com/sdubois/drupal-security-actions)" \
+            -o "$history" https://updates.drupal.org/release-history/drupal/current || : > "$history"
+          {
+            core_version=$(jq -r '[(.packages // [])[], (."packages-dev" // [])[] | select(.name == "drupal/core") | .version][0] // ""' "$lock" 2>/dev/null || true)
+            core_version=${core_version#v}
+            core_supported=""
+            if [[ "$core_version" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+ ]]; then
+              core_branch="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}."
+              supported_branches=$(sed -n 's:.*<supported_branches>\([0-9.,]*\)</supported_branches>.*:\1:p' "$history" 2>/dev/null | head -n 1 || true)
+              if [[ -n "$supported_branches" ]]; then
+                if [[ ",$supported_branches," == *",$core_branch,"* ]]; then core_supported=true; else core_supported=false; fi
+              fi
+            else
+              core_version=""
+            fi
+            echo "core-version=$core_version"
+            echo "core-supported=$core_supported"
+          } >> "$GITHUB_OUTPUT"
+          if [[ "$core_supported" == false ]]; then
+            echo "::warning::Drupal core $core_version no longer receives security updates. Update to a supported minor version."
+            printf '## Unsupported Drupal core\n\nDrupal core %s no longer receives security updates, so future vulnerabilities in it will not be fixed. Update to a supported minor version: https://www.drupal.org/about/core/policies/core-release-cycles/schedule\n' "$core_version" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Audit locked dependencies

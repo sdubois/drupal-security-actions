@@ -31,7 +31,10 @@ jobs:
 ```
 
 The receiver is read-only and exposes `affected`, `affected-advisories`, `test`,
-`batch-key`, and `receiver-version` outputs. Composer findings are handled as
+`batch-key`, `receiver-version`, `psas`, `core-version`, and `core-supported`
+outputs. On every run it also checks the locked `drupal/core` minor version
+against Drupal.org's supported branches and warns in the job summary when it no
+longer receives security updates. Composer findings are handled as
 audit data rather than a failed step. The job fails only when an advisory
 affects the repository's locked version (unless `fail-on-affected: false`), or
 when the audit cannot run or return valid JSON.
@@ -194,6 +197,31 @@ jobs:
 
 The caller grants `issues: write` to create, update, or reopen the single issue
 identified by each canonical advisory ID. Synthetic tests never create issues.
+
+## Notices: upcoming releases and unsupported core
+
+Add this job to any caller to open an issue for each Drupal public service
+announcement, such as a notice of an upcoming highly critical release, and an
+issue when the site's Drupal core minor version no longer receives security
+updates. The core issue closes itself once the site is on a supported version,
+and an issue someone closes is never reopened.
+
+```yaml
+  notices:
+    needs: audit
+    if: ${{ always() && needs.audit.outputs.test != 'true' && (needs.audit.outputs.psas != '[]' || needs.audit.outputs['core-supported'] != '') }}
+    permissions:
+      issues: write
+    uses: sdubois/drupal-security-actions/.github/workflows/create-notice-issues.yml@v1
+    with:
+      psas: ${{ needs.audit.outputs.psas }}
+      core-version: ${{ needs.audit.outputs['core-version'] }}
+      core-supported: ${{ needs.audit.outputs['core-supported'] }}
+```
+
+The support check runs on every event, so the job runs on every non-test event
+for which Drupal.org's support data was available. PSAs arrive only through
+Dispatcher events. Synthetic tests never create issues.
 
 ## Payload contract
 

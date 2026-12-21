@@ -1,0 +1,72 @@
+name: Create Drupal security notice issues
+
+on:
+  workflow_call:
+    inputs:
+      psas: {description: Compact JSON array of PSAs from receiver.yml, required: false, type: string, default: "[]"}
+      core-version: {description: Locked drupal/core version from receiver.yml, required: false, type: string, default: ""}
+      core-supported: {description: "Core support status from receiver.yml: true, false, or empty", required: false, type: string, default: ""}
+      test: {description: Whether this is a synthetic test, required: false, type: boolean, default: false}
+
+jobs:
+  create-notice-issues:
+    if: inputs.test == false && github.event.client_payload.test != true
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open one issue per Drupal public service announcement
+        env:
+          PSAS: ${{ inputs.psas }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$PSAS" > "$RUNNER_TEMP/psas.json"
+          jq -e 'type == "array" and all(.[];
+            (.advisory_id | type == "string") and
+            (.advisory_id | test("^PSA-[0-9]{4}-[0-9]{2}-[0-9]{2}$")) and
+            (.title | type == "string") and
+            (.url == ("https://www.drupal.org/" + (.advisory_id | ascii_downcase))))' "$RUNNER_TEMP/psas.json" >/dev/null || {
+            echo "::error::Invalid PSA input."
+            exit 1
+          }
+          jq -c '.[]' "$RUNNER_TEMP/psas.json" | while IFS= read -r psa; do
+            id=$(jq -r .advisory_id <<< "$psa")
+            marker="drupal-security-psa:$id"
+            # A PSA is a one-time announcement: never reopen or duplicate its issue.
+            existing=$(gh issue list --state all --search "\"$marker\" in:body" --limit 100 --json number,body \
+              --jq ".[] | select(.body | contains(\"<!-- $marker -->\")) | .number" | head -n1)
+            [[ -n "$existing" ]] && continue
+            title="Drupal PSA: $(jq -r '.title | .[:200]' <<< "$psa")"
+            body=$(jq -r '"**" + .title + "**\n\n" + .url + "\n\nThe Drupal Security Team published this public service announcement. Announcements of upcoming security releases are worth scheduling time for on release day.\n\n<!-- drupal-security-psa:" + .advisory_id + " -->"' <<< "$psa")
+            gh issue create --title "$title" --body "$body"
+          done
+
+      - name: Track unsupported Drupal core
+        if: inputs.core-supported == 'true' || inputs.core-supported == 'false'
+        env:
+          CORE_VERSION: ${{ inputs.core-version }}
+          CORE_SUPPORTED: ${{ inputs.core-supported }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ "$CORE_VERSION" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]] || { echo "::error::Invalid core version."; exit 1; }
+          branch="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+          prefix="drupal-security-core-unsupported:"
+          issues=$(gh issue list --state all --search "\"$prefix\" in:body" --limit 100 --json number,state,body)
+          marker="<!-- $prefix$branch -->"
+          # Close issues for other branches, or for every branch once core is supported again.
+          jq -r --arg prefix "<!-- $prefix" --arg marker "$marker" --arg supported "$CORE_SUPPORTED" \
+            '.[] | select(.state == "OPEN" and (.body | contains($prefix)) and ($supported == "true" or (.body | contains($marker) | not))) | .number' <<< "$issues" |
+          while IFS= read -r number; do
+            gh issue close "$number" --comment "This site is now on Drupal core $CORE_VERSION."
+          done
+          [[ "$CORE_SUPPORTED" == false ]] || exit 0
+          # Respect an issue someone closed for this branch; do not reopen it daily.
+          if ! jq -e --arg marker "$marker" 'any(.[]; .body | contains($marker))' <<< "$issues" >/dev/null; then
+            body=$(printf 'This site is on Drupal core %s. Drupal core %s no longer receives security updates, so future vulnerabilities in it will not be fixed.\n\nUpdate to a supported minor version. See the [Drupal core release schedule](https://www.drupal.org/about/core/policies/core-release-cycles/schedule).\n\nThis issue closes automatically once the site is on a supported version.\n\n%s' \
+              "$CORE_VERSION" "$branch" "$marker")
+            gh issue create --title "Drupal core $branch no longer receives security updates" --body "$body"
+          fi

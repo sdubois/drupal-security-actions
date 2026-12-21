@@ -97,4 +97,31 @@ fi
 grep -Fq 'token: ${{ steps.app-token.outputs.token || secrets.pull-request-token || github.token }}' .github/workflows/create-update-pr.yml
 grep -Fq 'permission-pull-requests: write' .github/workflows/create-update-pr.yml
 
+history=tests/fixtures/core/history.xml
+expect_core() {
+  local lock=$1 history=$2 expected=$3 actual
+  actual=$(scripts/core-support.sh "$lock" "$history" | tr '\n' ' ')
+  [[ "$actual" == "$expected" ]] || { echo "core-support $lock: expected '$expected', got '$actual'" >&2; exit 1; }
+}
+expect_core tests/fixtures/core/lock-11.5.1.json "$history" "core-version=11.5.1 core-supported=true "
+expect_core tests/fixtures/core/lock-11.3.10.json "$history" "core-version=11.3.10 core-supported=false "
+expect_core tests/fixtures/core/lock-v10.6.2.json "$history" "core-version=10.6.2 core-supported=true "
+expect_core tests/fixtures/core/lock-11.x-dev.json "$history" "core-version= core-supported= "
+expect_core tests/fixtures/core/lock-none.json "$history" "core-version= core-supported= "
+expect_core tests/fixtures/core/lock-11.5.1.json /nonexistent "core-version=11.5.1 core-supported= "
+
+# The receiver embeds the marked section of core-support.sh verbatim.
+sed -n '/^# BEGIN embedded in receiver.yml$/,/^# END embedded in receiver.yml$/p' scripts/core-support.sh |
+  sed '1d;$d' | while IFS= read -r line; do
+  [[ -z "${line// }" ]] && continue
+  grep -Fq -- "$line" .github/workflows/receiver.yml || {
+    echo "scripts/core-support.sh is out of sync with receiver.yml: $line" >&2
+    exit 1
+  }
+done
+for output in psas core-version core-supported; do
+  grep -Eq "^      $output:\$" .github/workflows/receiver.yml || { echo "receiver.yml does not expose $output" >&2; exit 1; }
+done
+grep -Fq "if: inputs.test == false && github.event.client_payload.test != true" .github/workflows/create-notice-issues.yml
+
 echo "Payload and audit fixture tests passed."

@@ -1,0 +1,12 @@
+{
+  "packages": [
+    {
+      "name": "drupal/core",
+      "version": "v10.6.2"
+    },
+    {
+      "name": "drupal/token",
+      "version": "1.15.0"
+    }
+  ]
+}
