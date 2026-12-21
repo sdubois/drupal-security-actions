@@ -128,8 +128,8 @@ grep -Fq "if: inputs.test == false && github.event.client_payload.test != true" 
 jq -n --slurpfile batch tests/fixtures/rolling-batch.json --slurpfile audit tests/fixtures/rolling-before.json \
   '{batch: $batch[0], audit: $audit[0], scope: "all"}' | jq -r -f scripts/select-update-packages.jq > /tmp/rolling-all.txt
 diff <(printf '%s\n' composer/composer drupal/geofield_map drupal/token drupal/unfixed drupal/webform) /tmp/rolling-all.txt
-jq -n --slurpfile audit tests/fixtures/rolling-before.json '{batch: [], audit: $audit[0], scope: "all"}' |
-  jq -r -f scripts/select-update-packages.jq | grep -Fxq composer/composer
+grep -Fxq composer/composer < <(jq -n --slurpfile audit tests/fixtures/rolling-before.json \
+  '{batch: [], audit: $audit[0], scope: "all"}' | jq -r -f scripts/select-update-packages.jq)
 invalid=$(jq -n '{batch: [], audit: [{packageName: "evil/../name"}, {packageName: "Bad/Upper"}], scope: "all"}' |
   jq -r -f scripts/select-update-packages.jq)
 [[ -z "$invalid" ]] || { echo "invalid package names were selected: $invalid" >&2; exit 1; }
