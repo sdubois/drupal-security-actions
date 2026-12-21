@@ -61,7 +61,11 @@ jobs:
           jq -r --arg prefix "<!-- $prefix" --arg marker "$marker" --arg supported "$CORE_SUPPORTED" \
             '.[] | select(.state == "OPEN" and (.body | contains($prefix)) and ($supported == "true" or (.body | contains($marker) | not))) | .number' <<< "$issues" |
           while IFS= read -r number; do
-            gh issue close "$number" --comment "This site is now on Drupal core $CORE_VERSION."
+            if [[ "$CORE_SUPPORTED" == true ]]; then
+              gh issue close "$number" --comment "This site is now on Drupal core $CORE_VERSION, which receives security updates."
+            else
+              gh issue close "$number" --comment "This site is now on Drupal core $CORE_VERSION; a separate issue tracks that version."
+            fi
           done
           [[ "$CORE_SUPPORTED" == false ]] || exit 0
           # Respect an issue someone closed for this branch; do not reopen it daily.
