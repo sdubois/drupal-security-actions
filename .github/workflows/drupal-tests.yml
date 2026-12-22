@@ -9,6 +9,8 @@ on:
       php-extensions: {description: Comma-separated PHP extensions, required: false, type: string, default: ""}
       working-directory: {description: Composer project directory, required: false, type: string, default: "."}
       web-root: {description: Drupal web root relative to the working directory, required: false, type: string, default: web}
+      node-version: {description: Node.js version to install before the build command; empty skips Node.js, required: false, type: string, default: ""}
+      build-command: {description: "Command run from the working directory after Composer install, for example to compile front-end assets that tests load", required: false, type: string, default: ""}
       timeout-minutes: {description: Job time limit, required: false, type: number, default: 30}
 
 jobs:
@@ -81,6 +83,19 @@ jobs:
           # Fails when composer.lock no longer matches composer.json.
           composer validate --no-check-publish --no-check-all
           composer install --no-interaction --no-progress --prefer-dist
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: inputs.node-version != ''
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Build front-end assets
+        if: inputs.build-command != ''
+        working-directory: ${{ steps.config.outputs.project }}
+        env:
+          BUILD_COMMAND: ${{ inputs.build-command }}
+        # The command comes from the calling repository's own workflow file.
+        run: bash -euo pipefail -c "$BUILD_COMMAND"
 
       - name: Check PHP syntax in custom code
         working-directory: ${{ steps.config.outputs.project }}
