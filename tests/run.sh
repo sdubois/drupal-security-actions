@@ -150,4 +150,13 @@ grep -Fq 'if (( ${#packages[@]} == 0 )); then' .github/workflows/create-update-p
 # shellcheck disable=SC2016 # A literal shell expression, not an expansion.
 grep -Fq 'composer update "${packages[@]}" "${blocking[@]}" --with-all-dependencies' .github/workflows/create-update-pr.yml
 
+# The update workflow reports what it did so callers can start tests on its branch.
+for output in pull-request-operation pull-request-number pull-request-branch; do
+  grep -Eq "^      $output:\$" .github/workflows/create-update-pr.yml || { echo "create-update-pr.yml does not expose $output" >&2; exit 1; }
+done
+# Drupal tests must route directories to Drupal and use an absolute router path.
+# shellcheck disable=SC2016 # Literal shell expressions, not expansions.
+grep -Fq 'php -S 127.0.0.1:8888 -t "$project/$WEB_ROOT" "$router"' .github/workflows/drupal-tests.yml
+grep -Fq "if (\$path !== '/' && is_file(\$root . \$path)) {" .github/workflows/drupal-tests.yml
+
 echo "Payload and audit fixture tests passed."

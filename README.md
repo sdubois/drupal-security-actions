@@ -177,6 +177,32 @@ Either option also removes the need for the repository setting above.
 
   Update pull requests then appear as opened by you, and the token expires.
 
+### Test update pull requests without a token
+
+Pull requests opened with `GITHUB_TOKEN` do not start `pull_request` workflows,
+but they can start a workflow with `workflow_dispatch`. The update workflow
+exposes `pull-request-operation` (`created`, `updated`, or `closed`),
+`pull-request-number`, and `pull-request-branch`, so a caller job can start the
+repository's tests on the update branch. The run appears in the pull request's
+checks:
+
+```yaml
+  tests:
+    needs: create-update-pr
+    if: ${{ contains(fromJSON('["created", "updated"]'), needs.create-update-pr.outputs['pull-request-operation']) }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ needs.create-update-pr.outputs['pull-request-branch'] }}
+        run: gh workflow run tests.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+```
+
+The tests workflow must exist on the default branch and on the base branch the
+update branch is built from.
+
 ### Keep scheduled runs enabled
 
 In a public repository, GitHub disables a workflow that has a schedule after 60
@@ -186,6 +212,54 @@ alerts. Private repositories are not affected. If the Actions tab shows the
 workflow as disabled, select **Enable workflow**. For a rarely changed public
 repository, consider leaving out `schedule:` and relying on Dispatcher events
 and **Run workflow**.
+
+## Drupal tests
+
+`drupal-tests.yml` runs a Drupal site's own PHPUnit tests: the Unit, Kernel, and
+Functional tests under `web/modules/custom`, `web/themes/custom`, and
+`web/profiles/custom`. It also runs `composer validate`, which fails when
+`composer.lock` no longer matches `composer.json`, and checks the PHP syntax of
+custom code. Tests run against a MariaDB or MySQL service container and PHP's
+built-in web server, routed like nginx, so no hosting-specific setup is needed.
+Tests that need an installed copy of the site, such as Drupal Test Traits'
+`ExistingSite` tests, are not run.
+
+```yaml
+name: Tests
+on:
+  pull_request:
+    paths: [composer.json, composer.lock, .github/workflows/tests.yml]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    permissions:
+      contents: read
+    uses: sdubois/drupal-security-actions/.github/workflows/drupal-tests.yml@v1
+    with:
+      test-types: unit, kernel, functional
+      database: mariadb:11.8
+      php-version: "8.3"
+      php-extensions: gd, intl, zip
+```
+
+Inputs: `test-types` (default `unit, kernel`), `database` (`mariadb:VERSION`,
+`mysql:VERSION`, or `sqlite`; default `mariadb:11.8`), `php-version`,
+`php-extensions`, `working-directory`, `web-root` (default `web`),
+`system-packages` (Ubuntu packages, such as `ghostscript`), `node-version` and
+`build-command` (for front-end assets the tests load), and `timeout-minutes`
+(default 30). Match the database to production: SQLite, for example, formats
+decimal values differently from MySQL and MariaDB.
+
+GitHub bills each job by the minute, rounded up. Limiting `pull_request` to
+Composer changes and starting the tests from the update workflow keeps runs to
+the pull requests where dependency updates can break something.
 
 ## Audit plus issues
 
