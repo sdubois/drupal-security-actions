@@ -146,4 +146,8 @@ grep -Fq 'Updates every package that has a security advisory' /tmp/rolling-body-
 # shellcheck disable=SC2016 # A literal shell expression, not an expansion.
 grep -Fq 'if (( ${#packages[@]} == 0 )); then' .github/workflows/create-update-pr.yml
 
+# One package without a fixed release must not block updates to the others.
+# shellcheck disable=SC2016 # A literal shell expression, not an expansion.
+grep -Fq 'composer update "${packages[@]}" "${blocking[@]}" --with-all-dependencies' .github/workflows/create-update-pr.yml
+
 echo "Payload and audit fixture tests passed."

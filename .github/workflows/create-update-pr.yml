@@ -143,7 +143,12 @@ jobs:
           fi
           if [[ " ${packages[*]} " == *" drupal/core "* ]]; then packages+=("drupal/core-*"); fi
           echo "Updating: ${packages[*]}"
-          composer update "${packages[@]}" --with-all-dependencies --no-interaction
+          # Composer 2.9+ refuses every version affected by an advisory, so one package
+          # with no fixed release would block all the others. Update what can be
+          # fixed; the post-update audit lists what remains under "Still affected".
+          blocking=()
+          if grep -q -- --no-security-blocking < <(composer update --help 2>/dev/null); then blocking=(--no-security-blocking); fi
+          composer update "${packages[@]}" "${blocking[@]}" --with-all-dependencies --no-interaction
           audit composer-audit-updated
           if [[ "$PULL_REQUEST_MODE" == rolling ]]; then
             jq -n --slurpfile batch "$SCRATCH/affected-advisories.json" \
