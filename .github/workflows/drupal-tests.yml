@@ -141,7 +141,8 @@ jobs:
           export SYMFONY_DEPRECATIONS_HELPER=disabled
           mkdir -p "$BROWSERTEST_OUTPUT_DIRECTORY"
           if [[ " ${suites[*]} " == *" functional "* ]]; then
-            php -S 127.0.0.1:8888 -t "$WEB_ROOT" "$WEB_ROOT/.ht.router.php" > "$RUNNER_TEMP/php-server.log" 2>&1 &
+            # The router path must be absolute: PHP resolves it from the document root.
+            php -S 127.0.0.1:8888 -t "$project/$WEB_ROOT" "$project/$WEB_ROOT/.ht.router.php" > "$RUNNER_TEMP/php-server.log" 2>&1 &
             for _ in $(seq 1 20); do curl -fs -o /dev/null http://127.0.0.1:8888/core/install.php 2>/dev/null && break; sleep 0.5; done
           fi
           suite_list=$(IFS=,; echo "${suites[*]}")
