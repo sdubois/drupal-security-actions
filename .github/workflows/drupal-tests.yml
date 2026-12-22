@@ -146,9 +146,16 @@ jobs:
           fi
           suite_list=$(IFS=,; echo "${suites[*]}")
           started=$SECONDS
-          vendor/bin/phpunit -c "$config" --testsuite "$suite_list" --log-junit "$RUNNER_TEMP/junit.xml"
+          status=0
+          vendor/bin/phpunit -c "$config" --testsuite "$suite_list" --log-junit "$RUNNER_TEMP/junit.xml" || status=$?
+          if (( status != 0 )) && [[ -s "$RUNNER_TEMP/php-server.log" ]]; then
+            echo "::group::Web server log (last 60 lines)"
+            tail -n 60 "$RUNNER_TEMP/php-server.log"
+            echo "::endgroup::"
+          fi
           {
             echo "## Drupal tests"
             echo
             echo "Ran $suite_list against $DATABASE in $(( SECONDS - started )) seconds."
           } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
