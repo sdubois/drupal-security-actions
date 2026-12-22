@@ -183,8 +183,9 @@ Pull requests opened with `GITHUB_TOKEN` do not start `pull_request` workflows,
 but they can start a workflow with `workflow_dispatch`. The update workflow
 exposes `pull-request-operation` (`created`, `updated`, or `closed`),
 `pull-request-number`, and `pull-request-branch`, so a caller job can start the
-repository's tests on the update branch. The run appears in the pull request's
-checks:
+repository's tests on the update branch. A run started this way is not linked to
+the pull request, so the job marks the branch's commit with a pending status,
+which the pull request does show:
 
 ```yaml
   tests:
@@ -193,11 +194,36 @@ checks:
     runs-on: ubuntu-latest
     permissions:
       actions: write
+      statuses: write
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ needs.create-update-pr.outputs['pull-request-branch'] }}
-        run: gh workflow run tests.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+        run: |
+          set -euo pipefail
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$BRANCH" --jq .sha)
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$sha" -f state=pending -f context="Tests / PHPUnit"
+          gh workflow run tests.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+```
+
+The tests workflow then publishes its result to the same status when it was
+started this way:
+
+```yaml
+  report:
+    needs: tests
+    if: ${{ always() && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.tests.result }}
+        run: |
+          if [[ "$RESULT" == success ]]; then state=success; else state=failure; fi
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state="$state" -f context="Tests / PHPUnit" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 ```
 
 The tests workflow must exist on the default branch and on the base branch the
