@@ -15,6 +15,16 @@ on:
       pull-request-mode: {description: "rolling (one pull request per base branch, rebuilt on every run) or per-batch (one pull request per dispatch)", required: false, type: string, default: rolling}
       update-scope: {description: "drupal (update flagged Drupal packages) or all (also update every other package composer audit flags; rolling mode only)", required: false, type: string, default: drupal}
       app-client-id: {description: "Client ID of a GitHub App that opens the pull request so CI runs on it; requires the app-private-key secret", required: false, type: string, default: ""}
+    outputs:
+      pull-request-operation:
+        description: "What happened to the update pull request: created, updated, closed, or empty when nothing changed"
+        value: ${{ jobs.create-update-pr.outputs.pull-request-operation }}
+      pull-request-number:
+        description: Update pull request number
+        value: ${{ jobs.create-update-pr.outputs.pull-request-number }}
+      pull-request-branch:
+        description: Update pull request branch, for example to run tests on it
+        value: ${{ jobs.create-update-pr.outputs.pull-request-branch }}
     secrets:
       app-private-key:
         description: Private key of the GitHub App named by app-client-id
@@ -27,6 +37,10 @@ jobs:
   create-update-pr:
     if: inputs.test == false && github.event.client_payload.test != true && (inputs.affected-advisories != '[]' || inputs.update-scope == 'all')
     runs-on: ubuntu-latest
+    outputs:
+      pull-request-operation: ${{ steps.pr.outputs.pull-request-operation }}
+      pull-request-number: ${{ steps.pr.outputs.pull-request-number }}
+      pull-request-branch: ${{ steps.pr.outputs.pull-request-branch }}
     # Rolling runs share one branch, so they run one at a time. GitHub keeps only
     # the newest pending run in a group; that is safe because every rolling run
     # rebuilds all outstanding updates from the base branch and audit data.
@@ -215,6 +229,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Open draft update pull request
+        id: pr
         if: success() && steps.update.outputs.skip != 'true'
         uses: peter-evans/create-pull-request@271a8d0340265f705b14b6d32b9829c1cb33d45e # v7.0.8
         with:
