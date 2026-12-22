@@ -1,0 +1,210 @@
+name: Drupal tests
+
+on:
+  workflow_call:
+    inputs:
+      test-types: {description: "Comma-separated PHPUnit test types to run: unit, kernel, functional", required: false, type: string, default: "unit, kernel"}
+      database: {description: "Test database: mariadb:VERSION, mysql:VERSION, or sqlite. Match production; SQLite can differ, for example in decimal formatting", required: false, type: string, default: "mariadb:11.8"}
+      php-version: {description: PHP version, required: false, type: string, default: "8.3"}
+      php-extensions: {description: Comma-separated PHP extensions, required: false, type: string, default: ""}
+      working-directory: {description: Composer project directory, required: false, type: string, default: "."}
+      web-root: {description: Drupal web root relative to the working directory, required: false, type: string, default: web}
+      system-packages: {description: "Space-separated Ubuntu packages the site needs at run time, for example ghostscript", required: false, type: string, default: ""}
+      node-version: {description: Node.js version to install before the build command; empty skips Node.js, required: false, type: string, default: ""}
+      build-command: {description: "Command run from the working directory after Composer install, for example to compile front-end assets that tests load", required: false, type: string, default: ""}
+      timeout-minutes: {description: Job time limit, required: false, type: number, default: 30}
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    services:
+      database:
+        # An empty image skips the service, which is how SQLite runs.
+        image: ${{ (startsWith(inputs.database, 'mysql:') || startsWith(inputs.database, 'mariadb:')) && inputs.database || '' }}
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: db
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: db
+        ports:
+          - 3306:3306
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Validate caller configuration
+        id: config
+        env:
+          DATABASE: ${{ inputs.database }}
+          SYSTEM_PACKAGES: ${{ inputs.system-packages }}
+          PHP_EXTENSIONS: ${{ inputs.php-extensions }}
+          PHP_VERSION: ${{ inputs.php-version }}
+          TEST_TYPES: ${{ inputs.test-types }}
+          WEB_ROOT: ${{ inputs.web-root }}
+          WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        run: |
+          set -euo pipefail
+          [[ "$PHP_VERSION" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "::error::Invalid php-version."; exit 1; }
+          [[ "$SYSTEM_PACKAGES" =~ ^([a-z0-9][a-z0-9.+-]*([[:space:]]+[a-z0-9][a-z0-9.+-]*)*)?$ ]] || { echo "::error::Invalid system-packages."; exit 1; }
+          [[ "$DATABASE" =~ ^(sqlite|(mysql|mariadb):[0-9]+(\.[0-9]+)*)$ ]] || { echo "::error::database must be sqlite, mysql:VERSION, or mariadb:VERSION."; exit 1; }
+          [[ "$PHP_EXTENSIONS" =~ ^[A-Za-z0-9_,-]*([[:space:]][A-Za-z0-9_,-]+)*$ ]] || { echo "::error::Invalid php-extensions."; exit 1; }
+          types=$(tr -d '[:space:]' <<< "$TEST_TYPES" | tr '[:upper:]' '[:lower:]')
+          [[ "$types" =~ ^(unit|kernel|functional)(,(unit|kernel|functional))*$ ]] || { echo "::error::test-types may contain only unit, kernel, and functional."; exit 1; }
+          for path in "$WORKING_DIRECTORY" "$WEB_ROOT"; do
+            [[ "$path" != /* && "$path" != *$'\n'* && "$path" != *..* ]] || { echo "::error::Invalid path input."; exit 1; }
+          done
+          project=$(realpath "$GITHUB_WORKSPACE/$WORKING_DIRECTORY")
+          [[ "$project/" == "$GITHUB_WORKSPACE/"* && -f "$project/composer.json" && -f "$project/composer.lock" ]] || { echo "::error::working-directory must contain Composer files."; exit 1; }
+          {
+            echo "project=$project"
+            echo "types=$types"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: shivammathur/setup-php@bf6b4fbd49ca58e4608c9c89fba0b8d90bd2a39f # v2.35.5
+        with:
+          php-version: ${{ inputs.php-version }}
+          extensions: pdo_sqlite, sqlite3, pdo_mysql, ${{ inputs.php-extensions }}
+          tools: composer:v2
+          coverage: none
+
+      - name: Locate Composer cache
+        id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: composer-${{ runner.os }}-${{ inputs.php-version }}-${{ hashFiles(format('{0}/composer.lock', inputs.working-directory)) }}
+          restore-keys: composer-${{ runner.os }}-${{ inputs.php-version }}-
+
+      - name: Validate and install Composer dependencies
+        working-directory: ${{ steps.config.outputs.project }}
+        run: |
+          set -euo pipefail
+          # Fails when composer.lock no longer matches composer.json.
+          composer validate --no-check-publish --no-check-all
+          composer install --no-interaction --no-progress --prefer-dist
+
+      - name: Install system packages
+        if: inputs.system-packages != ''
+        env:
+          SYSTEM_PACKAGES: ${{ inputs.system-packages }}
+        run: |
+          set -euo pipefail
+          read -r -a packages <<< "$SYSTEM_PACKAGES"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends "${packages[@]}"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: inputs.node-version != ''
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Build front-end assets
+        if: inputs.build-command != ''
+        working-directory: ${{ steps.config.outputs.project }}
+        env:
+          BUILD_COMMAND: ${{ inputs.build-command }}
+        # The command comes from the calling repository's own workflow file.
+        run: bash -euo pipefail -c "$BUILD_COMMAND"
+
+      - name: Check PHP syntax in custom code
+        working-directory: ${{ steps.config.outputs.project }}
+        env:
+          WEB_ROOT: ${{ inputs.web-root }}
+        run: |
+          set -euo pipefail
+          mapfile -t roots < <(find "$WEB_ROOT/modules/custom" "$WEB_ROOT/themes/custom" "$WEB_ROOT/profiles/custom" -maxdepth 0 -type d 2>/dev/null)
+          if (( ${#roots[@]} == 0 )); then echo "No custom code found."; exit 0; fi
+          find "${roots[@]}" -type f \( -name '*.php' -o -name '*.module' -o -name '*.inc' -o -name '*.install' -o -name '*.theme' -o -name '*.profile' \) -print0 |
+            xargs -0 -r -n 20 -P 4 php -l -d display_errors=1 > "$RUNNER_TEMP/lint.txt" || { grep -v '^No syntax errors' "$RUNNER_TEMP/lint.txt"; exit 1; }
+          echo "Checked $(grep -c '^No syntax errors' "$RUNNER_TEMP/lint.txt") files."
+
+      - name: Run PHPUnit
+        working-directory: ${{ steps.config.outputs.project }}
+        env:
+          DATABASE: ${{ inputs.database }}
+          TEST_TYPES: ${{ steps.config.outputs.types }}
+          WEB_ROOT: ${{ inputs.web-root }}
+        run: |
+          set -euo pipefail
+          project=$PWD
+          config="$RUNNER_TEMP/phpunit.xml"
+          suites=()
+          {
+            echo '<?xml version="1.0" encoding="UTF-8"?>'
+            echo "<phpunit bootstrap=\"$project/$WEB_ROOT/core/tests/bootstrap.php\" colors=\"true\" cacheDirectory=\"$RUNNER_TEMP/phpunit-cache\">"
+            echo '  <testsuites>'
+            for type in ${TEST_TYPES//,/ }; do
+              dir=${type^}
+              mapfile -t dirs < <(find "$project/$WEB_ROOT"/{modules,themes,profiles}/custom -maxdepth 4 -type d -path "*/tests/src/$dir" 2>/dev/null | sort)
+              (( ${#dirs[@]} )) || { echo "No $type tests found." >&2; continue; }
+              suites+=("$type")
+              echo "    <testsuite name=\"$type\">"
+              printf '      <directory suffix="Test.php">%s</directory>\n' "${dirs[@]}"
+              echo '    </testsuite>'
+            done
+            echo '  </testsuites>'
+            echo '</phpunit>'
+          } > "$config"
+          if (( ${#suites[@]} == 0 )); then
+            echo "No tests of the requested types were found."
+            exit 0
+          fi
+          # PHP's built-in server stands in for a web server.
+          if [[ "$DATABASE" == sqlite ]]; then
+            export SIMPLETEST_DB="sqlite://localhost/$RUNNER_TEMP/drupal-tests.sqlite"
+          else
+            export SIMPLETEST_DB="mysql://root:root@127.0.0.1:3306/db"
+            for _ in $(seq 1 60); do
+              # shellcheck disable=SC2016 # PHP code, not a shell expansion.
+              php -r 'try { new PDO("mysql:host=127.0.0.1;port=3306;dbname=db", "root", "root"); } catch (Throwable $e) { exit(1); }' && break
+              sleep 1
+            done
+          fi
+          export SIMPLETEST_BASE_URL="http://127.0.0.1:8888"
+          export BROWSERTEST_OUTPUT_DIRECTORY="$RUNNER_TEMP/browser-output"
+          export SYMFONY_DEPRECATIONS_HELPER=disabled
+          mkdir -p "$BROWSERTEST_OUTPUT_DIRECTORY"
+          if [[ " ${suites[*]} " == *" functional "* ]]; then
+            # Route like nginx in production: existing files are served or executed,
+            # and every other path, including directories, goes to Drupal. Drupal's
+            # .ht.router.php instead serves a directory such as /builder as-is.
+            router="$RUNNER_TEMP/router.php"
+            cat > "$router" <<'PHP'
+          <?php
+          $root = $_SERVER['DOCUMENT_ROOT'];
+          $path = rawurldecode(parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?? '/');
+          $script = 'index.php';
+          if ($path !== '/' && is_file($root . $path)) {
+            if (!str_ends_with($path, '.php')) {
+              return FALSE;
+            }
+            $script = ltrim($path, '/');
+          }
+          chdir(dirname($root . '/' . $script));
+          $_SERVER['SCRIPT_FILENAME'] = $root . '/' . $script;
+          $_SERVER['SCRIPT_NAME'] = '/' . $script;
+          $_SERVER['PHP_SELF'] = '/' . $script;
+          require $root . '/' . $script;
+          PHP
+            php -S 127.0.0.1:8888 -t "$project/$WEB_ROOT" "$router" > "$RUNNER_TEMP/php-server.log" 2>&1 &
+            for _ in $(seq 1 20); do curl -fs -o /dev/null http://127.0.0.1:8888/core/install.php 2>/dev/null && break; sleep 0.5; done
+          fi
+          suite_list=$(IFS=,; echo "${suites[*]}")
+          started=$SECONDS
+          status=0
+          vendor/bin/phpunit -c "$config" --testsuite "$suite_list" --log-junit "$RUNNER_TEMP/junit.xml" || status=$?
+          if (( status != 0 )) && [[ -s "$RUNNER_TEMP/php-server.log" ]]; then
+            echo "::group::Web server log (last 60 lines)"
+            tail -n 60 "$RUNNER_TEMP/php-server.log"
+            echo "::endgroup::"
+          fi
+          {
+            echo "## Drupal tests"
+            echo
+            echo "Ran $suite_list against $DATABASE in $(( SECONDS - started )) seconds."
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
