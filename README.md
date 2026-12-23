@@ -194,6 +194,7 @@ which the pull request does show:
     runs-on: ubuntu-latest
     permissions:
       actions: write
+      contents: read # reads the update branch's commit in a private repository
       statuses: write
     steps:
       - env:
